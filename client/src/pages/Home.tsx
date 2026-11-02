@@ -456,9 +456,9 @@ export default function Home() {
   return (
     <div className="focus-app">
       <aside className="sidebar">
-        <a className="brand" href="#library" onClick={(event) => { event.preventDefault(); leaveSession(); }} aria-label="FocusTube library">
+        <a className="brand" href="#library" onClick={(event) => { event.preventDefault(); leaveSession(); }} aria-label="MyTube library">
           <span className="brand-mark"><span /><span /><span /></span>
-          <span className="brand-name">focus<span>tube</span></span>
+          <span className="brand-name">My<span>Tube</span></span>
         </a>
 
         <div className="sidebar-caption">YOUR SPACE</div>
@@ -505,7 +505,7 @@ export default function Home() {
           <div className="topbar-context"><span className="status-spark"><Sparkles size={13} /></span><span>STUDY SPACE</span><span className="topbar-divider">/</span><span className="topbar-subtitle">Quiet by design</span></div>
           <div className="topbar-actions">
             <div className="quiet-status"><span className="quiet-status-dot" /> Distractions off</div>
-            <button className="topbar-help" aria-label="About FocusTube" title="FocusTube keeps your learning focused"><CircleHelp size={17} /></button>
+            <button className="topbar-help" aria-label="About MyTube" title="MyTube keeps your learning focused"><CircleHelp size={17} /></button>
           </div>
         </header>
 
@@ -562,7 +562,7 @@ export default function Home() {
                 <div className="lesson-details">
                   <div className="lesson-info">
                     <div className="lesson-title-line"><h2>{currentLesson?.title ?? "Your first lesson is getting ready"}</h2><span className="duration-pill"><Clock3 size={14} /> {formatDuration(duration || currentLesson?.duration || 0)}</span></div>
-                    <p>{currentLesson ? `Lesson ${currentIndex + 1} in your playlist` : "Paste a playlist link to bring your lessons into FocusTube."}</p>
+                    <p>{currentLesson ? `Lesson ${currentIndex + 1} in your playlist` : "Paste a playlist link to bring your lessons into MyTube."}</p>
                   </div>
                   <button className={`complete-button ${currentLesson?.completed ? "complete-button-done" : ""}`} onClick={toggleCompletion} disabled={!currentLesson}>
                     {currentLesson?.completed ? <CheckCircle2 size={17} /> : <Check size={17} />}
@@ -633,11 +633,11 @@ export default function Home() {
 
               <aside className="library-aside">
                 <div className="focus-card"><div className="focus-card-top"><div className="focus-orbit"><span className="orbit-ring orbit-ring-one" /><span className="orbit-ring orbit-ring-two" /><span className="orbit-core"><Headphones size={18} /></span></div><span className="focus-card-chip"><span /> READY</span></div><div className="focus-card-title"><span>THE FOCUS PROMISE</span><h2>No rabbit<br />holes.</h2></div><p>A calmer place to learn, built around the playlists you already trust.</p><div className="focus-benefits"><div><span><Check size={13} /></span><strong>One lesson at a time</strong></div><div><span><Check size={13} /></span><strong>No recommendation feed</strong></div><div><span><Check size={13} /></span><strong>Your progress, remembered</strong></div></div><div className="focus-card-bottom"><div className="tiny-bars"><i /><i /><i /><i /><i /><i /><i /><i /><i /></div><span>YOUR ATTENTION IS YOURS</span></div></div>
-                <div className="aside-note"><div className="aside-note-icon"><Clock3 size={16} /></div><div><strong>Start where you left off.</strong><span>FocusTube remembers the last lesson you opened for each playlist.</span></div></div>
+                <div className="aside-note"><div className="aside-note-icon"><Clock3 size={16} /></div><div><strong>Start where you left off.</strong><span>MyTube remembers the last lesson you opened for each playlist.</span></div></div>
                 <div className="offline-note"><span className="offline-note-dot" /><span>Progress stays on this device</span><ChevronDown size={13} /></div>
               </aside>
             </div>
-            <footer className="library-footer"><span>FOCUSTUBE <i /> MADE FOR LEARNING, NOT SCROLLING</span><span>Quiet is a feature.</span></footer>
+            <footer className="library-footer"><span>MYTUBE <i /> MADE FOR LEARNING, NOT SCROLLING</span><span>Quiet is a feature.</span></footer>
           </section>
         )}
       </main>
