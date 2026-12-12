@@ -6,4 +6,5 @@ overrides:
   tailwindcss>nanoid: 3.3.7
 onlyBuiltDependencies:
   - '@tailwindcss/oxide'
+  - better-sqlite3
   - esbuild

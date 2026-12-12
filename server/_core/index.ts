@@ -5,10 +5,12 @@ import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { registerOAuthRoutes } from "./oauth";
 import { publicPlatformScript } from "./publicConfig";
 import { appRouter } from "../routers";
+import { initializeDatabase } from "../db";
 import { createContext } from "./context";
 import { serveStatic, setupVite } from "./vite";
 
 async function startServer() {
+  await initializeDatabase();
   const app = express();
   const server = createServer(app);
   // Configure body parser with larger size limit for file uploads

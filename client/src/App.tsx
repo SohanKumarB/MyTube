@@ -1,35 +1,54 @@
+import { AppShell } from "@/components/layout/AppShell";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import AdminPage from "@/pages/AdminPage";
+import AuthPage from "@/pages/AuthPage";
+import ChannelPage from "@/pages/ChannelPage";
+import ExplorePage from "@/pages/ExplorePage";
+import HistoryPage from "@/pages/HistoryPage";
+import HomePage from "@/pages/HomePage";
 import NotFound from "@/pages/NotFound";
+import PlaylistsPage from "@/pages/PlaylistsPage";
+import SearchPage from "@/pages/SearchPage";
+import SettingsPage from "@/pages/SettingsPage";
+import StudioPage from "@/pages/StudioPage";
+import StudyPage from "@/pages/StudyPage";
+import SubscriptionsPage from "@/pages/SubscriptionsPage";
+import UploadPage from "@/pages/UploadPage";
+import WatchPage from "@/pages/WatchPage";
 import { Route, Switch } from "wouter";
 import ErrorBoundary from "./components/ErrorBoundary";
 import { ThemeProvider } from "./contexts/ThemeContext";
-import Home from "./pages/Home";
 
 function Router() {
-  // make sure to consider if you need authentication for certain routes
   return (
-    <Switch>
-      <Route path={"/"} component={Home} />
-      <Route path={"/404"} component={NotFound} />
-      {/* Final fallback route */}
-      <Route component={NotFound} />
-    </Switch>
+    <AppShell>
+      <Switch>
+        <Route path="/" component={HomePage} />
+        <Route path="/watch/:id" component={WatchPage} />
+        <Route path="/search" component={SearchPage} />
+        <Route path="/explore" component={ExplorePage} />
+        <Route path="/channel/:handle" component={ChannelPage} />
+        <Route path="/upload" component={UploadPage} />
+        <Route path="/playlists" component={PlaylistsPage} />
+        <Route path="/history" component={HistoryPage} />
+        <Route path="/subscriptions" component={SubscriptionsPage} />
+        <Route path="/study" component={StudyPage} />
+        <Route path="/studio" component={StudioPage} />
+        <Route path="/admin" component={AdminPage} />
+        <Route path="/settings" component={SettingsPage} />
+        <Route path="/auth" component={AuthPage} />
+        <Route path="/404" component={NotFound} />
+        <Route component={NotFound} />
+      </Switch>
+    </AppShell>
   );
 }
-
-// NOTE: About Theme
-// - First choose a default theme according to your design style (dark or light bg), than change color palette in index.css
-//   to keep consistent foreground/background color across components
-// - If you want to make theme switchable, pass `switchable` ThemeProvider and use `useTheme` hook
 
 function App() {
   return (
     <ErrorBoundary>
-      <ThemeProvider
-        defaultTheme="light"
-        // switchable
-      >
+      <ThemeProvider defaultTheme="light" switchable>
         <TooltipProvider>
           <Toaster />
           <Router />

@@ -1,28 +1,261 @@
-import { int, mysqlEnum, mysqlTable, text, timestamp, varchar } from "drizzle-orm/mysql-core";
+import { relations } from "drizzle-orm";
+import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 /**
  * Core user table backing auth flow.
- * Extend this file with additional tables as your product grows.
- * Columns use camelCase to match both database fields and generated types.
+ * Preserves original user columns while using SQLite storage.
  */
-export const users = mysqlTable("users", {
-  /**
-   * Surrogate primary key. Auto-incremented numeric value managed by the database.
-   * Use this for relations between tables.
-   */
-  id: int("id").autoincrement().primaryKey(),
-  /** Manus OAuth identifier (openId) returned from the OAuth callback. Unique per user. */
-  openId: varchar("openId", { length: 64 }).notNull().unique(),
+export const users = sqliteTable("users", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  openId: text("openId").notNull().unique(),
   name: text("name"),
-  email: varchar("email", { length: 320 }),
-  loginMethod: varchar("loginMethod", { length: 64 }),
-  role: mysqlEnum("role", ["user", "admin"]).default("user").notNull(),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
-  lastSignedIn: timestamp("lastSignedIn").defaultNow().notNull(),
+  email: text("email"),
+  loginMethod: text("loginMethod"),
+  role: text("role", { enum: ["user", "admin"] }).default("user").notNull(),
+  createdAt: integer("createdAt", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updatedAt", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date())
+    .$onUpdateFn(() => new Date()),
+  lastSignedIn: integer("lastSignedIn", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
 });
 
 export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;
 
-// TODO: Add your tables here
+/**
+ * Creator channel & public profile metadata (1:1 with users).
+ */
+export const channels = sqliteTable(
+  "channels",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: integer("userId")
+      .notNull()
+      .unique()
+      .references(() => users.id, { onDelete: "cascade" }),
+    handle: text("handle").notNull().unique(),
+    displayName: text("displayName").notNull(),
+    bio: text("bio"),
+    avatarUrl: text("avatarUrl"),
+    bannerUrl: text("bannerUrl"),
+    createdAt: integer("createdAt", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updatedAt: integer("updatedAt", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date())
+      .$onUpdateFn(() => new Date()),
+  },
+  (table) => [uniqueIndex("channels_handle_idx").on(table.handle)]
+);
+
+export type Channel = typeof channels.$inferSelect;
+export type InsertChannel = typeof channels.$inferInsert;
+
+/**
+ * Video categories used for discovery, filtering, and recommendations.
+ */
+export const categories = sqliteTable("categories", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  slug: text("slug").notNull().unique(),
+  name: text("name").notNull(),
+  description: text("description"),
+  createdAt: integer("createdAt", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export type Category = typeof categories.$inferSelect;
+export type InsertCategory = typeof categories.$inferInsert;
+
+/**
+ * Core videos table (uploaded videos & metadata).
+ */
+export const videos = sqliteTable(
+  "videos",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    publicId: text("publicId").notNull().unique(),
+    userId: integer("userId")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    categoryId: integer("categoryId").references(() => categories.id, { onDelete: "set null" }),
+    title: text("title").notNull(),
+    description: text("description"),
+    videoUrl: text("videoUrl").notNull(),
+    thumbnailUrl: text("thumbnailUrl"),
+    durationSeconds: integer("durationSeconds").default(0).notNull(),
+    visibility: text("visibility", { enum: ["public", "unlisted", "private"] })
+      .default("public")
+      .notNull(),
+    status: text("status", { enum: ["processing", "ready", "blocked"] })
+      .default("ready")
+      .notNull(),
+    viewsCount: integer("viewsCount").default(0).notNull(),
+    tagsJson: text("tagsJson"),
+    aiSummary: text("aiSummary"),
+    aiCaptionsVtt: text("aiCaptionsVtt"),
+    createdAt: integer("createdAt", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updatedAt: integer("updatedAt", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date())
+      .$onUpdateFn(() => new Date()),
+  },
+  (table) => [
+    index("videos_user_idx").on(table.userId),
+    index("videos_category_idx").on(table.categoryId),
+    index("videos_visibility_created_idx").on(table.visibility, table.createdAt),
+  ]
+);
+
+export type Video = typeof videos.$inferSelect;
+export type InsertVideo = typeof videos.$inferInsert;
+
+/**
+ * User playlists (standard playlists + Watch Later).
+ */
+export const playlists = sqliteTable(
+  "playlists",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    publicId: text("publicId").notNull().unique(),
+    userId: integer("userId")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    description: text("description"),
+    visibility: text("visibility", { enum: ["public", "unlisted", "private"] })
+      .default("private")
+      .notNull(),
+    isSystemWatchLater: integer("isSystemWatchLater", { mode: "boolean" }).default(false).notNull(),
+    createdAt: integer("createdAt", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updatedAt: integer("updatedAt", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date())
+      .$onUpdateFn(() => new Date()),
+  },
+  (table) => [index("playlists_user_idx").on(table.userId)]
+);
+
+export const playlistItems = sqliteTable(
+  "playlist_items",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    playlistId: integer("playlistId")
+      .notNull()
+      .references(() => playlists.id, { onDelete: "cascade" }),
+    videoId: integer("videoId")
+      .notNull()
+      .references(() => videos.id, { onDelete: "cascade" }),
+    position: integer("position").default(0).notNull(),
+    addedAt: integer("addedAt", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("playlist_items_unique_idx").on(table.playlistId, table.videoId),
+    index("playlist_items_order_idx").on(table.playlistId, table.position),
+  ]
+);
+
+export const comments = sqliteTable(
+  "comments",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    videoId: integer("videoId")
+      .notNull()
+      .references(() => videos.id, { onDelete: "cascade" }),
+    userId: integer("userId")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    parentId: integer("parentId"),
+    body: text("body").notNull(),
+    createdAt: integer("createdAt", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updatedAt: integer("updatedAt", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date())
+      .$onUpdateFn(() => new Date()),
+  },
+  (table) => [index("comments_video_idx").on(table.videoId, table.createdAt)]
+);
+
+export const videoLikes = sqliteTable(
+  "video_likes",
+  {
+    userId: integer("userId")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    videoId: integer("videoId")
+      .notNull()
+      .references(() => videos.id, { onDelete: "cascade" }),
+    value: integer("value").notNull(), // 1 = like, -1 = dislike
+    createdAt: integer("createdAt", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.videoId] })]
+);
+
+export const subscriptions = sqliteTable(
+  "subscriptions",
+  {
+    subscriberId: integer("subscriberId")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    channelUserId: integer("channelUserId")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    createdAt: integer("createdAt", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [primaryKey({ columns: [table.subscriberId, table.channelUserId] })]
+);
+
+export const watchHistory = sqliteTable(
+  "watch_history",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: integer("userId")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    videoId: integer("videoId")
+      .notNull()
+      .references(() => videos.id, { onDelete: "cascade" }),
+    progressSeconds: integer("progressSeconds").default(0).notNull(),
+    watchedAt: integer("watchedAt", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("watch_history_user_video_idx").on(table.userId, table.videoId),
+    index("watch_history_recent_idx").on(table.userId, table.watchedAt),
+  ]
+);
+
+export const usersRelations = relations(users, ({ one, many }) => ({
+  channel: one(channels, { fields: [users.id], references: [channels.userId] }),
+  videos: many(videos),
+  playlists: many(playlists),
+}));
+
+export const channelsRelations = relations(channels, ({ one }) => ({
+  user: one(users, { fields: [channels.userId], references: [users.id] }),
+}));
+
+export const videosRelations = relations(videos, ({ one, many }) => ({
+  author: one(users, { fields: [videos.userId], references: [users.id] }),
+  category: one(categories, { fields: [videos.categoryId], references: [categories.id] }),
+  comments: many(comments),
+}));

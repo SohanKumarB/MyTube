@@ -1,12 +1,12 @@
 {
   "version": "7",
-  "dialect": "mysql",
+  "dialect": "sqlite",
   "entries": [
     {
       "idx": 0,
-      "version": "5",
-      "when": 1788785580464,
-      "tag": "0000_initial_users",
+      "version": "6",
+      "when": 1797098636011,
+      "tag": "0000_sleepy_owl",
       "breakpoints": true
     }
   ]
