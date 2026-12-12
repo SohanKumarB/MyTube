@@ -1,5 +1,5 @@
 import { useAuth } from "@/_core/hooks/useAuth";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -85,6 +85,11 @@ export function AppHeader({ onToggleDesktopSidebar, onOpenMobileSidebar }: AppHe
     staleTime: 60_000,
     retry: false,
   });
+  const myChannelQuery = trpc.channel.mine.useQuery(undefined, {
+    enabled: isAuthenticated,
+    staleTime: 60_000,
+    retry: false,
+  });
 
   useEffect(() => {
     if (location.startsWith("/search")) {
@@ -150,10 +155,12 @@ export function AppHeader({ onToggleDesktopSidebar, onOpenMobileSidebar }: AppHe
     .slice(0, 2)
     .toUpperCase();
 
-  const channelHandle = (user?.name || `creator-${user?.id ?? 1}`)
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "");
+  const channelHandle =
+    myChannelQuery.data?.handle ||
+    (user?.name || `creator-${user?.id ?? 1}`)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "");
 
   return (
     <header className="sticky top-0 z-40 flex h-16 w-full items-center justify-between gap-3 border-b border-border bg-background/90 px-3 backdrop-blur-md sm:px-5">
@@ -357,6 +364,9 @@ export function AppHeader({ onToggleDesktopSidebar, onOpenMobileSidebar }: AppHe
             <DropdownMenuTrigger asChild>
               <Button variant="ghost" size="icon" className="rounded-full" aria-label="User profile menu">
                 <Avatar className="h-8 w-8 border border-border">
+                  {myChannelQuery.data?.avatarUrl && (
+                    <AvatarImage src={myChannelQuery.data.avatarUrl} alt={user.name ?? "Avatar"} />
+                  )}
                   <AvatarFallback className="bg-primary text-primary-foreground text-xs font-bold">
                     {userInitials}
                   </AvatarFallback>

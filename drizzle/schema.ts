@@ -28,6 +28,53 @@ export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;
 
 /**
+ * Local email/password credentials stored separately from `users`
+ * so password hashes are never selected or serialized with user profiles.
+ */
+export const userCredentials = sqliteTable(
+  "user_credentials",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: integer("userId")
+      .notNull()
+      .unique()
+      .references(() => users.id, { onDelete: "cascade" }),
+    email: text("email").notNull().unique(),
+    passwordHash: text("passwordHash").notNull(),
+    createdAt: integer("createdAt", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updatedAt: integer("updatedAt", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date())
+      .$onUpdateFn(() => new Date()),
+  },
+  (table) => [uniqueIndex("user_credentials_email_idx").on(table.email)]
+);
+
+/**
+ * Persistent server-side sessions backed by SQLite (token stored as SHA-256 hash).
+ */
+export const sessions = sqliteTable(
+  "sessions",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    tokenHash: text("tokenHash").notNull().unique(),
+    userId: integer("userId")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    expiresAt: integer("expiresAt", { mode: "timestamp_ms" }).notNull(),
+    createdAt: integer("createdAt", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    index("sessions_user_idx").on(table.userId),
+    index("sessions_expires_idx").on(table.expiresAt),
+  ]
+);
+
+/**
  * Creator channel & public profile metadata (1:1 with users).
  */
 export const channels = sqliteTable(
@@ -88,7 +135,11 @@ export const videos = sqliteTable(
     title: text("title").notNull(),
     description: text("description"),
     videoUrl: text("videoUrl").notNull(),
+    videoStorageKey: text("videoStorageKey"),
     thumbnailUrl: text("thumbnailUrl"),
+    thumbnailStorageKey: text("thumbnailStorageKey"),
+    mimeType: text("mimeType"),
+    fileSizeBytes: integer("fileSizeBytes"),
     durationSeconds: integer("durationSeconds").default(0).notNull(),
     visibility: text("visibility", { enum: ["public", "unlisted", "private"] })
       .default("public")
@@ -117,6 +168,36 @@ export const videos = sqliteTable(
 
 export type Video = typeof videos.$inferSelect;
 export type InsertVideo = typeof videos.$inferInsert;
+
+/**
+ * Tracks uploaded local media files and binds them to the uploading user
+ * until claimed by a video or channel record (enables ownership checks & orphan cleanup).
+ */
+export const mediaUploads = sqliteTable(
+  "media_uploads",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    storageKey: text("storageKey").notNull().unique(),
+    userId: integer("userId")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: ["video", "image"] }).notNull(),
+    bucket: text("bucket", { enum: ["videos", "thumbnails", "avatars", "banners"] }).notNull(),
+    mimeType: text("mimeType").notNull(),
+    fileSizeBytes: integer("fileSizeBytes").notNull(),
+    claimedAt: integer("claimedAt", { mode: "timestamp_ms" }),
+    claimedByEntity: text("claimedByEntity"),
+    createdAt: integer("createdAt", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    index("media_uploads_user_idx").on(table.userId),
+    index("media_uploads_claimed_idx").on(table.claimedAt, table.createdAt),
+  ]
+);
+
+export type MediaUpload = typeof mediaUploads.$inferSelect;
 
 /**
  * User playlists (standard playlists + Watch Later).

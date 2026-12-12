@@ -7,6 +7,7 @@ import { SignJWT, jwtVerify } from "jose";
 import type { User } from "../../drizzle/schema";
 import * as db from "../db";
 import { ENV } from "./env";
+import { LOCAL_SESSION_PREFIX, verifyLocalSession } from "./localAuth";
 import type {
   ExchangeTokenRequest,
   ExchangeTokenResponse,
@@ -201,7 +202,6 @@ class SDKServer {
     cookieValue: string | undefined | null
   ): Promise<{ openId: string; appId: string; name: string } | null> {
     if (!cookieValue) {
-      console.warn("[Auth] Missing session cookie");
       return null;
     }
 
@@ -256,8 +256,23 @@ class SDKServer {
     } as GetUserInfoWithJwtResponse;
   }
 
+  extractSessionToken(req: Request): string | undefined {
+    const cookies = this.parseCookies(req?.headers?.cookie);
+    let sessionToken = cookies.get(COOKIE_NAME);
+    if (!sessionToken && req?.path?.startsWith("/api/scheduled/")) {
+      sessionToken = cookies.get("app_session_id");
+    }
+    if (!sessionToken) {
+      const authHeader = req?.headers?.authorization;
+      if (typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
+        sessionToken = authHeader.slice(7);
+      }
+    }
+    return sessionToken;
+  }
+
   async authenticateRequest(req: Request): Promise<AuthenticatedUser> {
-    // 1. Prefer the session cookie (regular OAuth login).
+    // 1. Prefer the session cookie (local or OAuth login).
     const cookies = this.parseCookies(req.headers.cookie);
     let sessionToken = cookies.get(COOKIE_NAME);
     if (!sessionToken && req.path.startsWith("/api/scheduled/")) {
@@ -266,14 +281,21 @@ class SDKServer {
       if (identity?.openId.startsWith(CRON_OPEN_ID_PREFIX)) sessionToken = ticket;
     }
 
-    // 2. Fallback to the Authorization header (Preview auto-login via
-    //    sessionStorage), used when the browser blocks iframe cookies such as
-    //    Safari ITP, private browsing, or iOS/Android WebView.
+    // 2. Fallback to the Authorization header (Preview auto-login or API clients).
     if (!sessionToken) {
       const authHeader = req.headers.authorization;
       if (typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
         sessionToken = authHeader.slice(7);
       }
+    }
+
+    // 3. Support SQLite-backed local session tokens (mts_*).
+    if (sessionToken?.startsWith(LOCAL_SESSION_PREFIX)) {
+      const localUser = await verifyLocalSession(sessionToken);
+      if (!localUser) {
+        throw ForbiddenError("Invalid or expired session");
+      }
+      return localUser;
     }
 
     const session = await this.verifySession(sessionToken);

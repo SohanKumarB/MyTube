@@ -1,70 +1,307 @@
 import { EmptyState } from "@/components/common/EmptyState";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { VideoCard, VideoGridSkeleton } from "@/components/video/VideoCard";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Film, ListVideo, UserCheck } from "lucide-react";
-import { useParams } from "wouter";
+import { Textarea } from "@/components/ui/textarea";
+import { formatRelativeDate } from "@/lib/format";
+import { uploadBinaryWithProgress } from "@/lib/mediaUpload";
+import { trpc } from "@/lib/trpc";
+import { Film, ImagePlus, LoaderCircle, Pencil, UserX } from "lucide-react";
+import { useEffect, useState } from "react";
+import { useLocation, useParams } from "wouter";
+import { toast } from "sonner";
 
 export default function ChannelPage() {
   const params = useParams<{ handle: string }>();
-  const handle = params.handle ?? "creator";
-  const initials = handle.slice(0, 2).toUpperCase();
+  const [, setLocation] = useLocation();
+  const handle = params.handle ?? "";
+  const utils = trpc.useUtils();
+
+  const channelQuery = trpc.channel.byHandle.useQuery(
+    { handle },
+    { enabled: Boolean(handle), retry: false }
+  );
+
+  const [editOpen, setEditOpen] = useState(false);
+  const [displayName, setDisplayName] = useState("");
+  const [nextHandle, setNextHandle] = useState("");
+  const [bio, setBio] = useState("");
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+  const [bannerUrl, setBannerUrl] = useState<string | null>(null);
+  const [uploadingAsset, setUploadingAsset] = useState<"avatar" | "banner" | null>(null);
+
+  useEffect(() => {
+    if (channelQuery.data?.channel) {
+      const ch = channelQuery.data.channel;
+      setDisplayName(ch.displayName);
+      setNextHandle(ch.handle);
+      setBio(ch.bio ?? "");
+      setAvatarUrl(ch.avatarUrl ?? null);
+      setBannerUrl(ch.bannerUrl ?? null);
+    }
+  }, [channelQuery.data?.channel]);
+
+  const updateMutation = trpc.channel.update.useMutation({
+    onSuccess: async (updated) => {
+      await Promise.all([
+        utils.channel.byHandle.invalidate(),
+        utils.channel.mine.invalidate(),
+      ]);
+      setEditOpen(false);
+      toast.success("Channel updated");
+      if (updated.handle !== handle) {
+        setLocation(`/channel/${updated.handle}`);
+      }
+    },
+    onError: (err) => {
+      toast.error(err.message || "Could not update channel.");
+    },
+  });
+
+  const uploadImage = async (file: File | undefined, bucket: "avatars" | "banners") => {
+    if (!file) return;
+    setUploadingAsset(bucket === "avatars" ? "avatar" : "banner");
+    try {
+      const uploaded = await uploadBinaryWithProgress(
+        `/api/media/upload/image?bucket=${bucket}`,
+        file,
+        file.type || "image/jpeg"
+      );
+      if (uploaded.url) {
+        if (bucket === "avatars") setAvatarUrl(uploaded.url);
+        else setBannerUrl(uploaded.url);
+      }
+      toast.success(bucket === "avatars" ? "Avatar uploaded" : "Banner uploaded");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Image upload failed.");
+    } finally {
+      setUploadingAsset(null);
+    }
+  };
+
+  if (channelQuery.isLoading) {
+    return <VideoGridSkeleton count={3} />;
+  }
+
+  if (channelQuery.isError || !channelQuery.data) {
+    return (
+      <EmptyState
+        icon={UserX}
+        title="Channel not found"
+        description={`No channel exists with handle @${handle}.`}
+        primaryAction={{ label: "Go Home", href: "/" }}
+        secondaryAction={{ label: "Explore Videos", href: "/explore" }}
+      />
+    );
+  }
+
+  const { channel, isOwner, videos } = channelQuery.data;
+  const initials = channel.displayName
+    .split(" ")
+    .map((p) => p[0])
+    .join("")
+    .slice(0, 2)
+    .toUpperCase();
 
   return (
     <div className="space-y-6">
       <Card className="overflow-hidden border-border">
-        <div className="h-32 w-full bg-gradient-to-r from-[#155b3b]/25 via-accent to-secondary sm:h-44" />
+        <div className="h-36 w-full bg-gradient-to-r from-[#155b3b]/25 via-accent to-secondary sm:h-48 overflow-hidden">
+          {channel.bannerUrl && (
+            <img
+              src={channel.bannerUrl}
+              alt={`${channel.displayName} banner`}
+              className="h-full w-full object-cover"
+            />
+          )}
+        </div>
         <CardContent className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-4">
             <Avatar className="-mt-12 h-20 w-20 border-4 border-card shadow-sm sm:-mt-14 sm:h-24 sm:w-24">
+              {channel.avatarUrl && (
+                <AvatarImage src={channel.avatarUrl} alt={channel.displayName} />
+              )}
               <AvatarFallback className="bg-primary text-primary-foreground text-xl font-bold">
-                {initials}
+                {initials || "MT"}
               </AvatarFallback>
             </Avatar>
             <div>
-              <h1 className="text-2xl font-bold tracking-tight text-foreground">@{handle}</h1>
+              <div className="flex items-center gap-2">
+                <h1 className="text-2xl font-bold tracking-tight text-foreground">
+                  {channel.displayName}
+                </h1>
+                {isOwner && <Badge variant="secondary">Your Channel</Badge>}
+              </div>
               <p className="text-sm text-muted-foreground">
-                0 subscribers · 0 videos
+                @{channel.handle} · {videos.length} video{videos.length === 1 ? "" : "s"}
               </p>
+              {channel.bio && (
+                <p className="mt-1.5 max-w-2xl text-xs text-muted-foreground line-clamp-2">
+                  {channel.bio}
+                </p>
+              )}
             </div>
           </div>
-          <Button disabled className="gap-1.5 rounded-full">
-            <UserCheck className="h-4 w-4" />
-            Subscribe
-          </Button>
+
+          {isOwner && (
+            <Dialog open={editOpen} onOpenChange={setEditOpen}>
+              <DialogTrigger asChild>
+                <Button variant="outline" size="sm" className="gap-1.5 shrink-0">
+                  <Pencil className="h-4 w-4" />
+                  Edit Channel
+                </Button>
+              </DialogTrigger>
+              <DialogContent className="sm:max-w-lg">
+                <DialogHeader>
+                  <DialogTitle>Edit Channel Profile</DialogTitle>
+                  <DialogDescription>
+                    Customize your channel name, unique handle, bio, avatar, and banner.
+                  </DialogDescription>
+                </DialogHeader>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    updateMutation.mutate({
+                      displayName,
+                      handle: nextHandle,
+                      bio,
+                      avatarUrl,
+                      bannerUrl,
+                    });
+                  }}
+                  className="space-y-4"
+                >
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="ch-name">Channel Name</Label>
+                      <Input
+                        id="ch-name"
+                        value={displayName}
+                        onChange={(e) => setDisplayName(e.target.value)}
+                        required
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="ch-handle">Handle</Label>
+                      <Input
+                        id="ch-handle"
+                        value={nextHandle}
+                        onChange={(e) => setNextHandle(e.target.value)}
+                        required
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="ch-bio">Bio</Label>
+                    <Textarea
+                      id="ch-bio"
+                      rows={3}
+                      value={bio}
+                      onChange={(e) => setBio(e.target.value)}
+                      maxLength={500}
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-semibold hover:bg-muted">
+                      <ImagePlus className="h-3.5 w-3.5" />
+                      {uploadingAsset === "avatar" ? "Uploading..." : "Upload Avatar"}
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        className="sr-only"
+                        onChange={(e) => void uploadImage(e.target.files?.[0], "avatars")}
+                      />
+                    </label>
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-semibold hover:bg-muted">
+                      <ImagePlus className="h-3.5 w-3.5" />
+                      {uploadingAsset === "banner" ? "Uploading..." : "Upload Banner"}
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        className="sr-only"
+                        onChange={(e) => void uploadImage(e.target.files?.[0], "banners")}
+                      />
+                    </label>
+                  </div>
+                  <DialogFooter>
+                    <Button type="submit" disabled={updateMutation.isPending || Boolean(uploadingAsset)}>
+                      {updateMutation.isPending && <LoaderCircle className="mr-2 h-4 w-4 animate-spin" />}
+                      Save Changes
+                    </Button>
+                  </DialogFooter>
+                </form>
+              </DialogContent>
+            </Dialog>
+          )}
         </CardContent>
       </Card>
 
       <Tabs defaultValue="videos">
         <TabsList>
           <TabsTrigger value="videos" className="gap-1.5">
-            <Film className="h-3.5 w-3.5" /> Videos
-          </TabsTrigger>
-          <TabsTrigger value="playlists" className="gap-1.5">
-            <ListVideo className="h-3.5 w-3.5" /> Playlists
+            <Film className="h-3.5 w-3.5" /> Videos ({videos.length})
           </TabsTrigger>
           <TabsTrigger value="about">About</TabsTrigger>
         </TabsList>
+
         <TabsContent value="videos" className="mt-4">
-          <EmptyState
-            icon={Film}
-            title={`No videos on @${handle} yet`}
-            description="Creator channel profiles and uploaded video libraries will connect to SQLite in Phases 3 and 4."
-            primaryAction={{ label: "Upload a Video", href: "/upload" }}
-          />
+          {videos.length === 0 ? (
+            <EmptyState
+              icon={Film}
+              title={`No videos on @${channel.handle} yet`}
+              description={
+                isOwner
+                  ? "Upload your first video to start building your channel."
+                  : "This creator hasn’t published any public videos yet."
+              }
+              primaryAction={isOwner ? { label: "Upload a Video", href: "/upload" } : undefined}
+            />
+          ) : (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {videos.map((video) => (
+                <VideoCard
+                  key={video.publicId}
+                  video={{
+                    publicId: video.publicId,
+                    title: video.title,
+                    thumbnailUrl: video.thumbnailUrl,
+                    durationSeconds: video.durationSeconds,
+                    viewsCount: video.viewsCount,
+                    channelHandle: video.channelHandle,
+                    channelName: video.channelName,
+                    channelAvatarUrl: video.channelAvatarUrl,
+                    createdAtLabel: formatRelativeDate(video.createdAt),
+                  }}
+                />
+              ))}
+            </div>
+          )}
         </TabsContent>
-        <TabsContent value="playlists" className="mt-4">
-          <EmptyState
-            icon={ListVideo}
-            title="No public playlists yet"
-            description="Public playlists curated by this creator will appear here."
-          />
-        </TabsContent>
+
         <TabsContent value="about" className="mt-4">
           <Card>
-            <CardContent className="p-5 text-sm text-muted-foreground">
-              Channel bio and social links can be customized in Settings once creator channel APIs are active in Phase 3.
+            <CardContent className="space-y-2 p-5 text-sm">
+              <p className="font-semibold text-foreground">About {channel.displayName}</p>
+              <p className="text-muted-foreground whitespace-pre-wrap">
+                {channel.bio || "No channel description provided yet."}
+              </p>
+              <p className="pt-2 text-xs text-muted-foreground">
+                Joined {new Date(channel.createdAt).toLocaleDateString()}
+              </p>
             </CardContent>
           </Card>
         </TabsContent>

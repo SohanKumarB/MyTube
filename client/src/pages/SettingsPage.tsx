@@ -7,6 +7,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { useTheme } from "@/contexts/ThemeContext";
+import { trpc } from "@/lib/trpc";
 import { Moon, Sun, User } from "lucide-react";
 import { useState } from "react";
 import { Link } from "wouter";
@@ -37,6 +38,7 @@ export default function SettingsPage() {
   const { user, isAuthenticated } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const [prefs, setPrefs] = useState<PlaybackPrefs>(() => loadPrefs());
+  const myChannelQuery = trpc.channel.mine.useQuery(undefined, { enabled: isAuthenticated });
 
   const updatePrefs = (next: PlaybackPrefs) => {
     setPrefs(next);
@@ -138,12 +140,18 @@ export default function SettingsPage() {
               </p>
               <p className="text-xs text-muted-foreground">
                 {isAuthenticated && user
-                  ? `${user.email ?? "No email"} · Role: ${user.role}`
-                  : "Sign in to sync channel profile, likes, and subscriptions."}
+                  ? `${user.email ?? "No email"} · Role: ${user.role}${
+                      myChannelQuery.data ? ` · @${myChannelQuery.data.handle}` : ""
+                    }`
+                  : "Sign in to manage your channel, upload videos, and sync settings."}
               </p>
             </div>
           </div>
-          {!isAuthenticated && (
+          {isAuthenticated ? (
+            <Button asChild size="sm" variant="outline">
+              <Link href="/studio">Manage Channel</Link>
+            </Button>
+          ) : (
             <Button asChild size="sm">
               <Link href="/auth">Sign In</Link>
             </Button>

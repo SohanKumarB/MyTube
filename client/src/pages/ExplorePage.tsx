@@ -1,7 +1,8 @@
 import { EmptyState } from "@/components/common/EmptyState";
 import { PageHeader } from "@/components/common/PageHeader";
-import { VideoGridSkeleton } from "@/components/video/VideoCard";
+import { VideoCard, VideoGridSkeleton } from "@/components/video/VideoCard";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { formatRelativeDate } from "@/lib/format";
 import { trpc } from "@/lib/trpc";
 import { cn } from "@/lib/utils";
 import { Compass, Flame } from "lucide-react";
@@ -25,6 +26,10 @@ export default function ExplorePage() {
   }, [search]);
 
   const categoriesQuery = trpc.categories.list.useQuery(undefined, { staleTime: 60_000 });
+  const feedQuery = trpc.video.listFeed.useQuery(
+    { categorySlug: category, sort, limit: 24 },
+    { staleTime: 15_000 }
+  );
 
   const updateRoute = (nextSort: string, nextCat: string) => {
     const next = new URLSearchParams();
@@ -33,6 +38,8 @@ export default function ExplorePage() {
     const qs = next.toString();
     setLocation(qs ? `/explore?${qs}` : "/explore");
   };
+
+  const videos = feedQuery.data ?? [];
 
   return (
     <div className="space-y-6">
@@ -97,17 +104,32 @@ export default function ExplorePage() {
         ))}
       </div>
 
-      {categoriesQuery.isLoading ? (
+      {feedQuery.isLoading ? (
         <VideoGridSkeleton count={6} />
+      ) : videos.length > 0 ? (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {videos.map((video) => (
+            <VideoCard
+              key={video.publicId}
+              video={{
+                publicId: video.publicId,
+                title: video.title,
+                thumbnailUrl: video.thumbnailUrl,
+                durationSeconds: video.durationSeconds,
+                viewsCount: video.viewsCount,
+                channelHandle: video.channelHandle,
+                channelName: video.channelName,
+                channelAvatarUrl: video.channelAvatarUrl,
+                createdAtLabel: formatRelativeDate(video.createdAt),
+              }}
+            />
+          ))}
+        </div>
       ) : (
         <EmptyState
           icon={sort === "trending" ? Flame : Compass}
-          title={
-            sort === "trending"
-              ? "No trending videos yet"
-              : "No explore videos published yet"
-          }
-          description="Categories are seeded in SQLite. Once video uploads and view tracking are enabled in Phase 3 & 4, trending and category feeds will appear here."
+          title={sort === "trending" ? "No trending videos yet" : "No explore videos published yet"}
+          description="Upload public videos to populate trending and category feeds."
           primaryAction={{ label: "Go to Upload", href: "/upload" }}
           secondaryAction={{ label: "Open Study Mode", href: "/study" }}
         />

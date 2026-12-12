@@ -1,32 +1,55 @@
 import { useAuth } from "@/_core/hooks/useAuth";
 import { BrandLogo } from "@/components/layout/BrandLogo";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { isManusOAuthConfigured, startLogin } from "@/const";
-import { Info, LogIn, UserPlus } from "lucide-react";
+import { trpc } from "@/lib/trpc";
+import { AlertCircle, LoaderCircle, LogIn, UserPlus } from "lucide-react";
 import { useState } from "react";
-import { Link } from "wouter";
+import { Link, useLocation } from "wouter";
 import { toast } from "sonner";
 
 export default function AuthPage() {
+  const [, setLocation] = useLocation();
   const { isAuthenticated, user, logout } = useAuth();
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [displayName, setDisplayName] = useState("");
+  const utils = trpc.useUtils();
+
+  const [loginEmail, setLoginEmail] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [regName, setRegName] = useState("");
+  const [regHandle, setRegHandle] = useState("");
+  const [regEmail, setRegEmail] = useState("");
+  const [regPassword, setRegPassword] = useState("");
+  const [errorMessage, setErrorMessage] = useState("");
   const oauthAvailable = isManusOAuthConfigured();
 
-  const handleLocalSubmit = (mode: "login" | "register") => (event: React.FormEvent) => {
-    event.preventDefault();
-    toast.info(
-      mode === "login"
-        ? "Email/password sign-in API will be enabled in Phase 3."
-        : "Account registration API will be enabled in Phase 3."
-    );
-  };
+  const loginMutation = trpc.auth.login.useMutation({
+    onSuccess: async () => {
+      setErrorMessage("");
+      await Promise.all([utils.auth.me.invalidate(), utils.channel.mine.invalidate()]);
+      toast.success("Signed in to MyTube");
+      setLocation("/");
+    },
+    onError: (err) => {
+      setErrorMessage(err.message || "Invalid email or password.");
+    },
+  });
+
+  const registerMutation = trpc.auth.register.useMutation({
+    onSuccess: async () => {
+      setErrorMessage("");
+      await Promise.all([utils.auth.me.invalidate(), utils.channel.mine.invalidate()]);
+      toast.success("Account and channel created!");
+      setLocation("/");
+    },
+    onError: (err) => {
+      setErrorMessage(err.message || "Could not create account.");
+    },
+  });
 
   if (isAuthenticated && user) {
     return (
@@ -40,7 +63,10 @@ export default function AuthPage() {
             <Button asChild>
               <Link href="/">Go to Home Feed</Link>
             </Button>
-            <Button variant="outline" onClick={() => void logout()}>
+            <Button asChild variant="outline">
+              <Link href="/studio">Open Creator Studio</Link>
+            </Button>
+            <Button variant="ghost" onClick={() => void logout()}>
               Sign out
             </Button>
           </CardContent>
@@ -54,7 +80,7 @@ export default function AuthPage() {
       <div className="flex flex-col items-center text-center space-y-2">
         <BrandLogo />
         <p className="text-sm text-muted-foreground">
-          Sign in to upload videos, subscribe to channels, and sync playlists.
+          Sign in to upload videos, customize your channel, and manage your library.
         </p>
       </div>
 
@@ -62,32 +88,50 @@ export default function AuthPage() {
         <CardHeader>
           <CardTitle className="text-lg">Account Access</CardTitle>
           <CardDescription>
-            Choose local credentials (Phase 3) or configured OAuth.
+            Sign in with your email and password or create a new MyTube creator account.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           {oauthAvailable && (
-            <Button onClick={() => startLogin()} className="w-full gap-2">
+            <Button onClick={() => startLogin()} variant="outline" className="w-full gap-2">
               <LogIn className="h-4 w-4" />
               Continue with Manus OAuth
             </Button>
           )}
 
-          <Tabs defaultValue="signin">
+          {errorMessage && (
+            <Alert variant="destructive">
+              <AlertCircle className="h-4 w-4" />
+              <AlertDescription>{errorMessage}</AlertDescription>
+            </Alert>
+          )}
+
+          <Tabs
+            defaultValue="signin"
+            onValueChange={() => setErrorMessage("")}
+          >
             <TabsList className="grid w-full grid-cols-2">
               <TabsTrigger value="signin">Sign In</TabsTrigger>
               <TabsTrigger value="register">Create Account</TabsTrigger>
             </TabsList>
 
             <TabsContent value="signin" className="mt-4">
-              <form onSubmit={handleLocalSubmit("login")} className="space-y-3">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setErrorMessage("");
+                  loginMutation.mutate({ email: loginEmail, password: loginPassword });
+                }}
+                className="space-y-3"
+              >
                 <div className="space-y-1.5">
                   <Label htmlFor="signin-email">Email</Label>
                   <Input
                     id="signin-email"
                     type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
+                    autoComplete="email"
+                    value={loginEmail}
+                    onChange={(e) => setLoginEmail(e.target.value)}
                     placeholder="you@example.com"
                     required
                   />
@@ -97,29 +141,57 @@ export default function AuthPage() {
                   <Input
                     id="signin-password"
                     type="password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
+                    autoComplete="current-password"
+                    value={loginPassword}
+                    onChange={(e) => setLoginPassword(e.target.value)}
                     placeholder="••••••••"
                     required
                   />
                 </div>
-                <Button type="submit" className="w-full gap-1.5">
-                  <LogIn className="h-4 w-4" />
+                <Button type="submit" className="w-full gap-1.5" disabled={loginMutation.isPending}>
+                  {loginMutation.isPending ? (
+                    <LoaderCircle className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <LogIn className="h-4 w-4" />
+                  )}
                   Sign In
                 </Button>
               </form>
             </TabsContent>
 
             <TabsContent value="register" className="mt-4">
-              <form onSubmit={handleLocalSubmit("register")} className="space-y-3">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setErrorMessage("");
+                  registerMutation.mutate({
+                    name: regName,
+                    email: regEmail,
+                    password: regPassword,
+                    handle: regHandle.trim() || undefined,
+                  });
+                }}
+                className="space-y-3"
+              >
                 <div className="space-y-1.5">
                   <Label htmlFor="reg-name">Display Name</Label>
                   <Input
                     id="reg-name"
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    placeholder="Your channel name"
+                    autoComplete="name"
+                    value={regName}
+                    onChange={(e) => setRegName(e.target.value)}
+                    placeholder="Your channel display name"
+                    minLength={2}
                     required
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="reg-handle">Channel Handle (optional)</Label>
+                  <Input
+                    id="reg-handle"
+                    value={regHandle}
+                    onChange={(e) => setRegHandle(e.target.value)}
+                    placeholder="@my-channel"
                   />
                 </div>
                 <div className="space-y-1.5">
@@ -127,8 +199,9 @@ export default function AuthPage() {
                   <Input
                     id="reg-email"
                     type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
+                    autoComplete="email"
+                    value={regEmail}
+                    onChange={(e) => setRegEmail(e.target.value)}
                     placeholder="you@example.com"
                     required
                   />
@@ -138,31 +211,25 @@ export default function AuthPage() {
                   <Input
                     id="reg-password"
                     type="password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Create a strong password"
+                    autoComplete="new-password"
+                    value={regPassword}
+                    onChange={(e) => setRegPassword(e.target.value)}
+                    placeholder="Minimum 8 characters"
+                    minLength={8}
                     required
                   />
                 </div>
-                <Button type="submit" className="w-full gap-1.5">
-                  <UserPlus className="h-4 w-4" />
+                <Button type="submit" className="w-full gap-1.5" disabled={registerMutation.isPending}>
+                  {registerMutation.isPending ? (
+                    <LoaderCircle className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <UserPlus className="h-4 w-4" />
+                  )}
                   Create Account
                 </Button>
               </form>
             </TabsContent>
           </Tabs>
-
-          <Alert>
-            <Info className="h-4 w-4" />
-            <AlertTitle>Phase 2 Foundation</AlertTitle>
-            <AlertDescription className="text-xs">
-              Local Study Mode playlists at{" "}
-              <Link href="/study" className="font-medium underline">
-                /study
-              </Link>{" "}
-              work immediately without signing in. Full email/password session endpoints connect in Phase 3.
-            </AlertDescription>
-          </Alert>
         </CardContent>
       </Card>
     </div>

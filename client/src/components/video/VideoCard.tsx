@@ -1,4 +1,4 @@
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatDuration } from "@/lib/youtube";
@@ -13,6 +13,7 @@ export interface VideoCardItem {
   viewsCount: number;
   channelHandle: string;
   channelName: string;
+  channelAvatarUrl?: string | null;
   createdAtLabel?: string;
 }
 
@@ -48,6 +49,9 @@ export function VideoCard({ video }: { video: VideoCardItem }) {
       <div className="flex gap-3 p-3.5">
         <Link href={`/channel/${video.channelHandle}`} className="shrink-0 pt-0.5">
           <Avatar className="h-9 w-9 border border-border">
+            {video.channelAvatarUrl && (
+              <AvatarImage src={video.channelAvatarUrl} alt={video.channelName} />
+            )}
             <AvatarFallback className="bg-secondary text-xs font-bold">
               {initials || "MT"}
             </AvatarFallback>

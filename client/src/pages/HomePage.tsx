@@ -1,10 +1,11 @@
 import { AIStatusBanner } from "@/components/common/AIStatusBanner";
 import { EmptyState } from "@/components/common/EmptyState";
 import { PageHeader } from "@/components/common/PageHeader";
-import { VideoGridSkeleton } from "@/components/video/VideoCard";
+import { VideoCard, VideoGridSkeleton } from "@/components/video/VideoCard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { formatRelativeDate } from "@/lib/format";
 import { loadPlaylists } from "@/lib/playlist";
 import { trpc } from "@/lib/trpc";
 import { cn } from "@/lib/utils";
@@ -15,7 +16,13 @@ import { Link } from "wouter";
 export default function HomePage() {
   const [selectedCategory, setSelectedCategory] = useState<string>("all");
   const categoriesQuery = trpc.categories.list.useQuery(undefined, { staleTime: 60_000 });
+  const feedQuery = trpc.video.listFeed.useQuery(
+    { categorySlug: selectedCategory, sort: "recent", limit: 24 },
+    { staleTime: 15_000 }
+  );
   const studyPlaylists = useMemo(() => loadPlaylists(), []);
+
+  const videos = feedQuery.data ?? [];
 
   return (
     <div className="space-y-6">
@@ -73,25 +80,51 @@ export default function HomePage() {
       </div>
 
       {/* Main Feed Area */}
-      {categoriesQuery.isLoading ? (
+      {feedQuery.isLoading ? (
         <VideoGridSkeleton count={6} />
+      ) : feedQuery.isError ? (
+        <EmptyState
+          icon={Film}
+          title="Could not load videos"
+          description={feedQuery.error.message || "Please try refreshing the feed."}
+          primaryAction={{ label: "Retry", onClick: () => void feedQuery.refetch() }}
+        />
+      ) : videos.length > 0 ? (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {videos.map((video) => (
+            <VideoCard
+              key={video.publicId}
+              video={{
+                publicId: video.publicId,
+                title: video.title,
+                thumbnailUrl: video.thumbnailUrl,
+                durationSeconds: video.durationSeconds,
+                viewsCount: video.viewsCount,
+                channelHandle: video.channelHandle,
+                channelName: video.channelName,
+                channelAvatarUrl: video.channelAvatarUrl,
+                createdAtLabel: formatRelativeDate(video.createdAt),
+              }}
+            />
+          ))}
+        </div>
       ) : (
         <EmptyState
           icon={Film}
           title={
             selectedCategory === "all"
-              ? "No uploaded videos yet"
+              ? "No public videos uploaded yet"
               : `No videos in ${
                   categoriesQuery.data?.find((c) => c.slug === selectedCategory)?.name ?? selectedCategory
                 } yet`
           }
-          description="The SQLite database and MyTube UI shell are live. Video upload, storage, and playback APIs will populate this feed in Phases 3 and 4."
-          primaryAction={{ label: "Open Upload Studio", href: "/upload" }}
+          description="Sign in and upload your first video to publish it to the MyTube feed, or jump into Study Mode."
+          primaryAction={{ label: "Upload a Video", href: "/upload" }}
           secondaryAction={{ label: "Launch Study Mode", href: "/study" }}
         />
       )}
 
-      {/* Existing Study Playlists Shortcut (real localStorage data) */}
+      {/* Existing Study Playlists Shortcut */}
       {studyPlaylists.length > 0 && (
         <Card className="border-border bg-card">
           <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">

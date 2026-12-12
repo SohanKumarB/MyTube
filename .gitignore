@@ -108,6 +108,7 @@ temp/
 *.sqlite
 *.sqlite3
 data/
+storage/
 
 # Webdev artifacts (checkpoint zips, migrations, etc.)
 .webdev/

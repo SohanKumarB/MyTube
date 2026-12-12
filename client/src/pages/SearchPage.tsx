@@ -1,9 +1,11 @@
 import { EmptyState } from "@/components/common/EmptyState";
 import { PageHeader } from "@/components/common/PageHeader";
+import { VideoCard, VideoGridSkeleton } from "@/components/video/VideoCard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { formatRelativeDate } from "@/lib/format";
+import { trpc } from "@/lib/trpc";
 import { Search } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useLocation, useSearch } from "wouter";
@@ -13,11 +15,16 @@ export default function SearchPage() {
   const search = useSearch();
   const queryParam = new URLSearchParams(search).get("q") ?? "";
   const [term, setTerm] = useState(queryParam);
-  const [scope, setScope] = useState("all");
+  const [sort, setSort] = useState<"recent" | "views">("recent");
 
   useEffect(() => {
     setTerm(queryParam);
   }, [queryParam]);
+
+  const searchQuery = trpc.video.listFeed.useQuery(
+    { search: queryParam, sort, limit: 30 },
+    { enabled: queryParam.trim().length > 0, staleTime: 10_000 }
+  );
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -25,12 +32,14 @@ export default function SearchPage() {
     setLocation(trimmed ? `/search?q=${encodeURIComponent(trimmed)}` : "/search");
   };
 
+  const results = searchQuery.data ?? [];
+
   return (
     <div className="space-y-6">
       <PageHeader
         eyebrow="Search"
         title={queryParam ? `Results for “${queryParam}”` : "Search MyTube"}
-        description="Search across uploaded videos, creator channels, and public playlists."
+        description="Search across public video titles, descriptions, and creator channels."
       />
 
       <form onSubmit={handleSubmit} className="flex flex-col gap-3 sm:flex-row sm:items-center">
@@ -46,25 +55,65 @@ export default function SearchPage() {
         <Button type="submit">Search</Button>
       </form>
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <Tabs value={scope} onValueChange={setScope}>
-          <TabsList>
-            <TabsTrigger value="all">All</TabsTrigger>
-            <TabsTrigger value="videos">Videos</TabsTrigger>
-            <TabsTrigger value="channels">Channels</TabsTrigger>
-            <TabsTrigger value="playlists">Playlists</TabsTrigger>
-          </TabsList>
-        </Tabs>
-        {queryParam && <Badge variant="secondary">Filter: {scope}</Badge>}
-      </div>
+      {queryParam.trim() && (
+        <div className="flex items-center justify-between gap-3">
+          <Badge variant="secondary">{results.length} matching video{results.length === 1 ? "" : "s"}</Badge>
+          <div className="flex gap-2">
+            <Button
+              size="sm"
+              variant={sort === "recent" ? "default" : "outline"}
+              onClick={() => setSort("recent")}
+            >
+              Newest
+            </Button>
+            <Button
+              size="sm"
+              variant={sort === "views" ? "default" : "outline"}
+              onClick={() => setSort("views")}
+            >
+              Most Viewed
+            </Button>
+          </div>
+        </div>
+      )}
 
-      <EmptyState
-        icon={Search}
-        title={queryParam ? `No matches found for “${queryParam}”` : "Enter a search query"}
-        description="Full-text video, channel, and playlist search queries will run against the SQLite catalog once video uploads are connected in Phase 3 & 4."
-        primaryAction={{ label: "Browse Explore", href: "/explore" }}
-        secondaryAction={{ label: "Study Mode", href: "/study" }}
-      />
+      {!queryParam.trim() ? (
+        <EmptyState
+          icon={Search}
+          title="Enter a search query"
+          description="Search by video title, description, or creator channel name."
+          primaryAction={{ label: "Browse Explore", href: "/explore" }}
+          secondaryAction={{ label: "Study Mode", href: "/study" }}
+        />
+      ) : searchQuery.isLoading ? (
+        <VideoGridSkeleton count={6} />
+      ) : results.length > 0 ? (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {results.map((video) => (
+            <VideoCard
+              key={video.publicId}
+              video={{
+                publicId: video.publicId,
+                title: video.title,
+                thumbnailUrl: video.thumbnailUrl,
+                durationSeconds: video.durationSeconds,
+                viewsCount: video.viewsCount,
+                channelHandle: video.channelHandle,
+                channelName: video.channelName,
+                channelAvatarUrl: video.channelAvatarUrl,
+                createdAtLabel: formatRelativeDate(video.createdAt),
+              }}
+            />
+          ))}
+        </div>
+      ) : (
+        <EmptyState
+          icon={Search}
+          title={`No matches found for “${queryParam}”`}
+          description="Try a different keyword or browse public categories in Explore."
+          primaryAction={{ label: "Browse Explore", href: "/explore" }}
+        />
+      )}
     </div>
   );
 }

@@ -5,23 +5,53 @@ import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { registerOAuthRoutes } from "./oauth";
 import { publicPlatformScript } from "./publicConfig";
 import { appRouter } from "../routers";
-import { initializeDatabase } from "../db";
+import { initializeDatabase, pruneAbandonedMediaUploads } from "../db";
+import { registerMediaRoutes } from "../mediaRoutes";
+import { cleanupStaleTempUploads, ensureMediaDirectories } from "../mediaStorage";
 import { createContext } from "./context";
+import { ENV } from "./env";
+import { pruneExpiredSessions } from "./localAuth";
 import { serveStatic, setupVite } from "./vite";
 
-async function startServer() {
+function resolveTrustProxySetting(raw: string): boolean | number | string {
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed || trimmed === "false" || trimmed === "0") return false;
+  if (trimmed === "true") return true;
+  if (/^\d+$/.test(trimmed)) return Number(trimmed);
+  return raw.trim();
+}
+
+export async function createApp() {
   await initializeDatabase();
+  ensureMediaDirectories();
+  await Promise.allSettled([
+    pruneExpiredSessions(),
+    cleanupStaleTempUploads(),
+    pruneAbandonedMediaUploads(),
+  ]);
+
   const app = express();
-  const server = createServer(app);
-  // Configure body parser with larger size limit for file uploads
-  app.use(express.json({ limit: "50mb" }));
-  app.use(express.urlencoded({ limit: "50mb", extended: true }));
+  app.disable("x-powered-by");
+  app.set("trust proxy", resolveTrustProxySetting(ENV.trustProxy));
+  app.use((_req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "SAMEORIGIN");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    next();
+  });
+
+  // Media upload and Range streaming routes must run before express.json()
+  // so raw binary upload streams are not pre-buffered in memory.
+  registerMediaRoutes(app);
+
+  app.use(express.json({ limit: "10mb" }));
+  app.use(express.urlencoded({ limit: "10mb", extended: true }));
   app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
   app.get("/api/platform/config.js", (_req, res) => {
     res.set("Cache-Control", "no-store").type("application/javascript").send(publicPlatformScript());
   });
   registerOAuthRoutes(app);
-  // tRPC API
+
   app.use(
     "/api/trpc",
     createExpressMiddleware({
@@ -29,7 +59,14 @@ async function startServer() {
       createContext,
     })
   );
-  // development mode uses Vite, production mode uses static files
+
+  return app;
+}
+
+async function startServer() {
+  const app = await createApp();
+  const server = createServer(app);
+
   if (process.env.NODE_ENV === "development") {
     await setupVite(app, server);
   } else {
@@ -38,8 +75,19 @@ async function startServer() {
 
   const port = Number(process.env.PORT || "3000");
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid PORT");
-  server.on("error", error => { console.error("Server failed:", error.message); process.exit(1); });
+  server.on("error", (error) => {
+    console.error("Server failed:", error.message);
+    process.exit(1);
+  });
   server.listen(port, "0.0.0.0", () => console.log(`Server listening on port ${port}`));
 }
 
-startServer().catch(error => { console.error(error); process.exit(1); });
+const isEntrypoint =
+  process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, "/").split("/").pop() ?? "");
+
+if (isEntrypoint || (!process.env.VITEST && process.env.NODE_ENV !== "test")) {
+  startServer().catch((error) => {
+    console.error(error);
+    process.exit(1);
+  });
+}
