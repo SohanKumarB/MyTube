@@ -2,7 +2,7 @@ import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatDuration } from "@/lib/youtube";
-import { Play } from "lucide-react";
+import { MessageSquare, Play, ThumbsUp } from "lucide-react";
 import { Link } from "wouter";
 
 export interface VideoCardItem {
@@ -11,6 +11,8 @@ export interface VideoCardItem {
   thumbnailUrl?: string | null;
   durationSeconds: number;
   viewsCount: number;
+  likesCount?: number;
+  commentsCount?: number;
   channelHandle: string;
   channelName: string;
   channelAvatarUrl?: string | null;
@@ -69,13 +71,29 @@ export function VideoCard({ video }: { video: VideoCardItem }) {
           >
             {video.channelName}
           </Link>
-          <div className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
+          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
             <span>{video.viewsCount.toLocaleString()} views</span>
             {video.createdAtLabel && (
               <>
                 <span>•</span>
                 <span>{video.createdAtLabel}</span>
               </>
+            )}
+            {(video.likesCount !== undefined || video.commentsCount !== undefined) && (
+              <span className="ml-auto inline-flex items-center gap-2 text-[11px]">
+                {video.likesCount !== undefined && (
+                  <span className="inline-flex items-center gap-0.5">
+                    <ThumbsUp className="h-3 w-3" />
+                    {video.likesCount.toLocaleString()}
+                  </span>
+                )}
+                {video.commentsCount !== undefined && (
+                  <span className="inline-flex items-center gap-0.5">
+                    <MessageSquare className="h-3 w-3" />
+                    {video.commentsCount.toLocaleString()}
+                  </span>
+                )}
+              </span>
             )}
           </div>
         </div>

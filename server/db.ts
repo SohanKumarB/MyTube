@@ -686,11 +686,41 @@ export interface VideoWithChannel {
   visibility: "public" | "unlisted" | "private";
   status: "processing" | "ready" | "blocked";
   viewsCount: number;
+  likesCount: number;
+  commentsCount: number;
   createdAt: Date;
   updatedAt: Date;
   channelHandle: string;
   channelName: string;
   channelAvatarUrl: string | null;
+}
+
+export function videoWithChannelSelection() {
+  return {
+    id: videos.id,
+    publicId: videos.publicId,
+    userId: videos.userId,
+    categoryId: videos.categoryId,
+    categoryName: categories.name,
+    categorySlug: categories.slug,
+    title: videos.title,
+    description: videos.description,
+    videoUrl: videos.videoUrl,
+    thumbnailUrl: videos.thumbnailUrl,
+    mimeType: videos.mimeType,
+    fileSizeBytes: videos.fileSizeBytes,
+    durationSeconds: videos.durationSeconds,
+    visibility: videos.visibility,
+    status: videos.status,
+    viewsCount: videos.viewsCount,
+    likesCount: sql<number>`(SELECT COUNT(*) FROM video_likes WHERE video_likes.videoId = ${videos.id} AND video_likes.value = 1)`.mapWith(Number),
+    commentsCount: sql<number>`(SELECT COUNT(*) FROM comments WHERE comments.videoId = ${videos.id})`.mapWith(Number),
+    createdAt: videos.createdAt,
+    updatedAt: videos.updatedAt,
+    channelHandle: channels.handle,
+    channelName: channels.displayName,
+    channelAvatarUrl: channels.avatarUrl,
+  };
 }
 
 export async function getVideoRecordByPublicId(publicId: string): Promise<Video | null> {
@@ -806,29 +836,7 @@ export async function createVideoWithClaimedUploads(input: {
 export async function getVideoDetailsByPublicId(publicId: string): Promise<VideoWithChannel | null> {
   const db = await getDb();
   const rows = await db
-    .select({
-      id: videos.id,
-      publicId: videos.publicId,
-      userId: videos.userId,
-      categoryId: videos.categoryId,
-      categoryName: categories.name,
-      categorySlug: categories.slug,
-      title: videos.title,
-      description: videos.description,
-      videoUrl: videos.videoUrl,
-      thumbnailUrl: videos.thumbnailUrl,
-      mimeType: videos.mimeType,
-      fileSizeBytes: videos.fileSizeBytes,
-      durationSeconds: videos.durationSeconds,
-      visibility: videos.visibility,
-      status: videos.status,
-      viewsCount: videos.viewsCount,
-      createdAt: videos.createdAt,
-      updatedAt: videos.updatedAt,
-      channelHandle: channels.handle,
-      channelName: channels.displayName,
-      channelAvatarUrl: channels.avatarUrl,
-    })
+    .select(videoWithChannelSelection())
     .from(videos)
     .innerJoin(channels, eq(videos.userId, channels.userId))
     .leftJoin(categories, eq(videos.categoryId, categories.id))
@@ -879,29 +887,7 @@ export async function listPublicVideos(options: {
   const offset = Math.max(0, options.offset ?? 0);
 
   return db
-    .select({
-      id: videos.id,
-      publicId: videos.publicId,
-      userId: videos.userId,
-      categoryId: videos.categoryId,
-      categoryName: categories.name,
-      categorySlug: categories.slug,
-      title: videos.title,
-      description: videos.description,
-      videoUrl: videos.videoUrl,
-      thumbnailUrl: videos.thumbnailUrl,
-      mimeType: videos.mimeType,
-      fileSizeBytes: videos.fileSizeBytes,
-      durationSeconds: videos.durationSeconds,
-      visibility: videos.visibility,
-      status: videos.status,
-      viewsCount: videos.viewsCount,
-      createdAt: videos.createdAt,
-      updatedAt: videos.updatedAt,
-      channelHandle: channels.handle,
-      channelName: channels.displayName,
-      channelAvatarUrl: channels.avatarUrl,
-    })
+    .select(videoWithChannelSelection())
     .from(videos)
     .innerJoin(channels, eq(videos.userId, channels.userId))
     .leftJoin(categories, eq(videos.categoryId, categories.id))
@@ -914,29 +900,7 @@ export async function listPublicVideos(options: {
 export async function listUserVideos(userId: number): Promise<VideoWithChannel[]> {
   const db = await getDb();
   return db
-    .select({
-      id: videos.id,
-      publicId: videos.publicId,
-      userId: videos.userId,
-      categoryId: videos.categoryId,
-      categoryName: categories.name,
-      categorySlug: categories.slug,
-      title: videos.title,
-      description: videos.description,
-      videoUrl: videos.videoUrl,
-      thumbnailUrl: videos.thumbnailUrl,
-      mimeType: videos.mimeType,
-      fileSizeBytes: videos.fileSizeBytes,
-      durationSeconds: videos.durationSeconds,
-      visibility: videos.visibility,
-      status: videos.status,
-      viewsCount: videos.viewsCount,
-      createdAt: videos.createdAt,
-      updatedAt: videos.updatedAt,
-      channelHandle: channels.handle,
-      channelName: channels.displayName,
-      channelAvatarUrl: channels.avatarUrl,
-    })
+    .select(videoWithChannelSelection())
     .from(videos)
     .innerJoin(channels, eq(videos.userId, channels.userId))
     .leftJoin(categories, eq(videos.categoryId, categories.id))

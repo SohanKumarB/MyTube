@@ -1,5 +1,8 @@
+import { useAuth } from "@/_core/hooks/useAuth";
 import { AIStatusBanner } from "@/components/common/AIStatusBanner";
 import { EmptyState } from "@/components/common/EmptyState";
+import { SubscribeButton } from "@/components/video/SubscribeButton";
+import { VideoComments } from "@/components/video/VideoComments";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -17,13 +20,17 @@ import {
   Lock,
   Play,
   Share2,
+  ThumbsUp,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Link, useParams } from "wouter";
+import { Link, useLocation, useParams } from "wouter";
 import { toast } from "sonner";
 
 export default function WatchPage() {
   const params = useParams<{ id: string }>();
+  const [, setLocation] = useLocation();
+  const { isAuthenticated } = useAuth();
+  const utils = trpc.useUtils();
   const publicId = params.id ?? "";
   const countedForRef = useRef<string | null>(null);
   const [liveViews, setLiveViews] = useState<number | null>(null);
@@ -32,12 +39,33 @@ export default function WatchPage() {
     { publicId },
     { enabled: Boolean(publicId), retry: false }
   );
+  const likeStateQuery = trpc.engagement.getLikeState.useQuery(
+    { publicId },
+    { enabled: Boolean(publicId) && Boolean(videoQuery.data), retry: false }
+  );
   const upNextQuery = trpc.video.listFeed.useQuery(
     { excludePublicId: publicId, sort: "recent", limit: 8 },
     { enabled: Boolean(publicId) }
   );
+
   const incrementViewMutation = trpc.video.incrementView.useMutation({
     onSuccess: (data) => setLiveViews(data.viewsCount),
+  });
+
+  const likeMutation = trpc.engagement.likeVideo.useMutation({
+    onSuccess: async (next) => {
+      utils.engagement.getLikeState.setData({ publicId }, next);
+      await utils.video.listFeed.invalidate();
+    },
+    onError: (err) => toast.error(err.message || "Could not like video."),
+  });
+
+  const unlikeMutation = trpc.engagement.unlikeVideo.useMutation({
+    onSuccess: async (next) => {
+      utils.engagement.getLikeState.setData({ publicId }, next);
+      await utils.video.listFeed.invalidate();
+    },
+    onError: (err) => toast.error(err.message || "Could not remove like."),
   });
 
   useEffect(() => {
@@ -57,6 +85,19 @@ export default function WatchPage() {
       toast.success("Video link copied");
     } catch {
       toast.info(window.location.href);
+    }
+  };
+
+  const handleToggleLike = () => {
+    if (!isAuthenticated) {
+      toast.info("Sign in to like videos.");
+      setLocation("/auth");
+      return;
+    }
+    if (likeStateQuery.data?.isLiked) {
+      unlikeMutation.mutate({ publicId });
+    } else {
+      likeMutation.mutate({ publicId });
     }
   };
 
@@ -105,6 +146,10 @@ export default function WatchPage() {
 
   const video = videoQuery.data;
   const displayViews = liveViews ?? video.viewsCount;
+  const likesCount = likeStateQuery.data?.likesCount ?? video.likesCount;
+  const isLiked = likeStateQuery.data?.isLiked ?? false;
+  const isLikePending = likeMutation.isPending || unlikeMutation.isPending;
+
   const channelInitials = video.channelName
     .split(" ")
     .map((p) => p[0])
@@ -133,7 +178,7 @@ export default function WatchPage() {
       </div>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Player & Details */}
+        {/* Player, Engagement & Comments */}
         <div className="space-y-4 lg:col-span-8">
           <div className="overflow-hidden rounded-xl border border-border bg-black shadow-sm">
             <video
@@ -172,22 +217,40 @@ export default function WatchPage() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <Button variant="outline" size="sm" onClick={() => void handleShare()} className="gap-1.5">
+                  <Button
+                    type="button"
+                    variant={isLiked ? "default" : "outline"}
+                    size="sm"
+                    disabled={isLikePending}
+                    onClick={handleToggleLike}
+                    className="gap-1.5 rounded-full"
+                    aria-pressed={isLiked}
+                  >
+                    <ThumbsUp className="h-4 w-4" />
+                    <span>{likesCount.toLocaleString()}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void handleShare()}
+                    className="gap-1.5 rounded-full"
+                  >
                     <Share2 className="h-4 w-4" />
                     Share
                   </Button>
                   {video.isOwner && (
-                    <Button asChild variant="secondary" size="sm" className="gap-1.5">
+                    <Button asChild variant="secondary" size="sm" className="gap-1.5 rounded-full">
                       <Link href="/studio">
                         <LayoutDashboard className="h-4 w-4" />
-                        Manage in Studio
+                        Manage
                       </Link>
                     </Button>
                   )}
                 </div>
               </div>
 
-              <div className="flex items-center justify-between border-t border-border pt-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
                 <Link
                   href={`/channel/${video.channelHandle}`}
                   className="flex items-center gap-3 group"
@@ -207,9 +270,12 @@ export default function WatchPage() {
                     <div className="text-xs text-muted-foreground">@{video.channelHandle}</div>
                   </div>
                 </Link>
-                <Button asChild variant="outline" size="sm">
-                  <Link href={`/channel/${video.channelHandle}`}>View Channel</Link>
-                </Button>
+                <div className="flex items-center gap-2">
+                  <SubscribeButton channelHandle={video.channelHandle} showCount />
+                  <Button asChild variant="outline" size="sm" className="rounded-full">
+                    <Link href={`/channel/${video.channelHandle}`}>View Channel</Link>
+                  </Button>
+                </div>
               </div>
 
               {video.description && (
@@ -219,6 +285,8 @@ export default function WatchPage() {
               )}
             </CardContent>
           </Card>
+
+          <VideoComments publicId={video.publicId} />
 
           <AIStatusBanner />
         </div>
@@ -264,7 +332,7 @@ export default function WatchPage() {
                         {item.channelName}
                       </p>
                       <p className="text-[11px] text-muted-foreground">
-                        {item.viewsCount.toLocaleString()} views
+                        {item.viewsCount.toLocaleString()} views · {item.likesCount.toLocaleString()} likes
                       </p>
                     </div>
                   </Link>

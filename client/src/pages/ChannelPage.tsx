@@ -1,9 +1,11 @@
+import { useAuth } from "@/_core/hooks/useAuth";
 import { EmptyState } from "@/components/common/EmptyState";
+import { SubscribeButton } from "@/components/video/SubscribeButton";
 import { VideoCard, VideoGridSkeleton } from "@/components/video/VideoCard";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Dialog,
   DialogContent,
@@ -20,20 +22,30 @@ import { Textarea } from "@/components/ui/textarea";
 import { formatRelativeDate } from "@/lib/format";
 import { uploadBinaryWithProgress } from "@/lib/mediaUpload";
 import { trpc } from "@/lib/trpc";
-import { Film, ImagePlus, LoaderCircle, Pencil, UserX } from "lucide-react";
+import { Film, ImagePlus, LoaderCircle, Pencil, Users, UserX } from "lucide-react";
 import { useEffect, useState } from "react";
-import { useLocation, useParams } from "wouter";
+import { Link, useLocation, useParams } from "wouter";
 import { toast } from "sonner";
 
 export default function ChannelPage() {
   const params = useParams<{ handle: string }>();
   const [, setLocation] = useLocation();
+  const { user } = useAuth();
   const handle = params.handle ?? "";
   const utils = trpc.useUtils();
 
   const channelQuery = trpc.channel.byHandle.useQuery(
     { handle },
     { enabled: Boolean(handle), retry: false }
+  );
+
+  const canViewSubscribers = Boolean(
+    channelQuery.data?.isOwner || user?.role === "admin"
+  );
+
+  const subscribersQuery = trpc.subscription.listSubscribers.useQuery(
+    { channelHandle: handle, limit: 30, offset: 0 },
+    { enabled: Boolean(handle) && canViewSubscribers, retry: false }
   );
 
   const [editOpen, setEditOpen] = useState(false);
@@ -109,7 +121,7 @@ export default function ChannelPage() {
     );
   }
 
-  const { channel, isOwner, videos } = channelQuery.data;
+  const { channel, isOwner, videos, subscriberCount } = channelQuery.data;
   const initials = channel.displayName
     .split(" ")
     .map((p) => p[0])
@@ -147,7 +159,9 @@ export default function ChannelPage() {
                 {isOwner && <Badge variant="secondary">Your Channel</Badge>}
               </div>
               <p className="text-sm text-muted-foreground">
-                @{channel.handle} · {videos.length} video{videos.length === 1 ? "" : "s"}
+                @{channel.handle} · {subscriberCount.toLocaleString()} subscriber
+                {subscriberCount === 1 ? "" : "s"} · {videos.length} video
+                {videos.length === 1 ? "" : "s"}
               </p>
               {channel.bio && (
                 <p className="mt-1.5 max-w-2xl text-xs text-muted-foreground line-clamp-2">
@@ -157,96 +171,100 @@ export default function ChannelPage() {
             </div>
           </div>
 
-          {isOwner && (
-            <Dialog open={editOpen} onOpenChange={setEditOpen}>
-              <DialogTrigger asChild>
-                <Button variant="outline" size="sm" className="gap-1.5 shrink-0">
-                  <Pencil className="h-4 w-4" />
-                  Edit Channel
-                </Button>
-              </DialogTrigger>
-              <DialogContent className="sm:max-w-lg">
-                <DialogHeader>
-                  <DialogTitle>Edit Channel Profile</DialogTitle>
-                  <DialogDescription>
-                    Customize your channel name, unique handle, bio, avatar, and banner.
-                  </DialogDescription>
-                </DialogHeader>
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    updateMutation.mutate({
-                      displayName,
-                      handle: nextHandle,
-                      bio,
-                      avatarUrl,
-                      bannerUrl,
-                    });
-                  }}
-                  className="space-y-4"
-                >
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div className="space-y-1.5">
-                      <Label htmlFor="ch-name">Channel Name</Label>
-                      <Input
-                        id="ch-name"
-                        value={displayName}
-                        onChange={(e) => setDisplayName(e.target.value)}
-                        required
-                      />
+          <div className="flex items-center gap-2 shrink-0">
+            {!isOwner && <SubscribeButton channelHandle={channel.handle} size="default" />}
+
+            {isOwner && (
+              <Dialog open={editOpen} onOpenChange={setEditOpen}>
+                <DialogTrigger asChild>
+                  <Button variant="outline" size="sm" className="gap-1.5 shrink-0">
+                    <Pencil className="h-4 w-4" />
+                    Edit Channel
+                  </Button>
+                </DialogTrigger>
+                <DialogContent className="sm:max-w-lg">
+                  <DialogHeader>
+                    <DialogTitle>Edit Channel Profile</DialogTitle>
+                    <DialogDescription>
+                      Customize your channel name, unique handle, bio, avatar, and banner.
+                    </DialogDescription>
+                  </DialogHeader>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      updateMutation.mutate({
+                        displayName,
+                        handle: nextHandle,
+                        bio,
+                        avatarUrl,
+                        bannerUrl,
+                      });
+                    }}
+                    className="space-y-4"
+                  >
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="space-y-1.5">
+                        <Label htmlFor="ch-name">Channel Name</Label>
+                        <Input
+                          id="ch-name"
+                          value={displayName}
+                          onChange={(e) => setDisplayName(e.target.value)}
+                          required
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label htmlFor="ch-handle">Handle</Label>
+                        <Input
+                          id="ch-handle"
+                          value={nextHandle}
+                          onChange={(e) => setNextHandle(e.target.value)}
+                          required
+                        />
+                      </div>
                     </div>
                     <div className="space-y-1.5">
-                      <Label htmlFor="ch-handle">Handle</Label>
-                      <Input
-                        id="ch-handle"
-                        value={nextHandle}
-                        onChange={(e) => setNextHandle(e.target.value)}
-                        required
+                      <Label htmlFor="ch-bio">Bio</Label>
+                      <Textarea
+                        id="ch-bio"
+                        rows={3}
+                        value={bio}
+                        onChange={(e) => setBio(e.target.value)}
+                        maxLength={500}
                       />
                     </div>
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="ch-bio">Bio</Label>
-                    <Textarea
-                      id="ch-bio"
-                      rows={3}
-                      value={bio}
-                      onChange={(e) => setBio(e.target.value)}
-                      maxLength={500}
-                    />
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-semibold hover:bg-muted">
-                      <ImagePlus className="h-3.5 w-3.5" />
-                      {uploadingAsset === "avatar" ? "Uploading..." : "Upload Avatar"}
-                      <input
-                        type="file"
-                        accept="image/png,image/jpeg,image/webp"
-                        className="sr-only"
-                        onChange={(e) => void uploadImage(e.target.files?.[0], "avatars")}
-                      />
-                    </label>
-                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-semibold hover:bg-muted">
-                      <ImagePlus className="h-3.5 w-3.5" />
-                      {uploadingAsset === "banner" ? "Uploading..." : "Upload Banner"}
-                      <input
-                        type="file"
-                        accept="image/png,image/jpeg,image/webp"
-                        className="sr-only"
-                        onChange={(e) => void uploadImage(e.target.files?.[0], "banners")}
-                      />
-                    </label>
-                  </div>
-                  <DialogFooter>
-                    <Button type="submit" disabled={updateMutation.isPending || Boolean(uploadingAsset)}>
-                      {updateMutation.isPending && <LoaderCircle className="mr-2 h-4 w-4 animate-spin" />}
-                      Save Changes
-                    </Button>
-                  </DialogFooter>
-                </form>
-              </DialogContent>
-            </Dialog>
-          )}
+                    <div className="flex flex-wrap gap-2">
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-semibold hover:bg-muted">
+                        <ImagePlus className="h-3.5 w-3.5" />
+                        {uploadingAsset === "avatar" ? "Uploading..." : "Upload Avatar"}
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp"
+                          className="sr-only"
+                          onChange={(e) => void uploadImage(e.target.files?.[0], "avatars")}
+                        />
+                      </label>
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-semibold hover:bg-muted">
+                        <ImagePlus className="h-3.5 w-3.5" />
+                        {uploadingAsset === "banner" ? "Uploading..." : "Upload Banner"}
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp"
+                          className="sr-only"
+                          onChange={(e) => void uploadImage(e.target.files?.[0], "banners")}
+                        />
+                      </label>
+                    </div>
+                    <DialogFooter>
+                      <Button type="submit" disabled={updateMutation.isPending || Boolean(uploadingAsset)}>
+                        {updateMutation.isPending && <LoaderCircle className="mr-2 h-4 w-4 animate-spin" />}
+                        Save Changes
+                      </Button>
+                    </DialogFooter>
+                  </form>
+                </DialogContent>
+              </Dialog>
+            )}
+          </div>
         </CardContent>
       </Card>
 
@@ -255,6 +273,11 @@ export default function ChannelPage() {
           <TabsTrigger value="videos" className="gap-1.5">
             <Film className="h-3.5 w-3.5" /> Videos ({videos.length})
           </TabsTrigger>
+          {canViewSubscribers && (
+            <TabsTrigger value="subscribers" className="gap-1.5">
+              <Users className="h-3.5 w-3.5" /> Subscribers ({subscriberCount})
+            </TabsTrigger>
+          )}
           <TabsTrigger value="about">About</TabsTrigger>
         </TabsList>
 
@@ -281,6 +304,8 @@ export default function ChannelPage() {
                     thumbnailUrl: video.thumbnailUrl,
                     durationSeconds: video.durationSeconds,
                     viewsCount: video.viewsCount,
+                    likesCount: video.likesCount,
+                    commentsCount: video.commentsCount,
                     channelHandle: video.channelHandle,
                     channelName: video.channelName,
                     channelAvatarUrl: video.channelAvatarUrl,
@@ -291,6 +316,59 @@ export default function ChannelPage() {
             </div>
           )}
         </TabsContent>
+
+        {canViewSubscribers && (
+          <TabsContent value="subscribers" className="mt-4">
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Channel Subscribers</CardTitle>
+                <CardDescription>
+                  Only visible to you as the channel owner. Subscriber emails and private account details are never shown.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                {subscribersQuery.isLoading ? (
+                  <p className="text-xs text-muted-foreground">Loading subscribers...</p>
+                ) : (subscribersQuery.data?.items ?? []).length === 0 ? (
+                  <p className="text-xs text-muted-foreground">No subscribers yet.</p>
+                ) : (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    {(subscribersQuery.data?.items ?? []).map((sub, idx) => (
+                      <div
+                        key={`${sub.handle ?? sub.displayName}-${idx}`}
+                        className="flex items-center gap-3 rounded-lg border border-border p-3"
+                      >
+                        <Avatar className="h-9 w-9 border border-border">
+                          {sub.avatarUrl && <AvatarImage src={sub.avatarUrl} alt={sub.displayName} />}
+                          <AvatarFallback className="bg-secondary text-xs font-bold">
+                            {sub.displayName.slice(0, 2).toUpperCase()}
+                          </AvatarFallback>
+                        </Avatar>
+                        <div className="min-w-0 flex-1">
+                          {sub.handle ? (
+                            <Link
+                              href={`/channel/${sub.handle}`}
+                              className="block truncate text-sm font-semibold hover:text-primary"
+                            >
+                              {sub.displayName}
+                            </Link>
+                          ) : (
+                            <span className="block truncate text-sm font-semibold">
+                              {sub.displayName}
+                            </span>
+                          )}
+                          <span className="text-[11px] text-muted-foreground">
+                            Subscribed {formatRelativeDate(sub.subscribedAt)}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </TabsContent>
+        )}
 
         <TabsContent value="about" className="mt-4">
           <Card>

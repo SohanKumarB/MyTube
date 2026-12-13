@@ -117,6 +117,8 @@ export default function ExplorePage() {
                 thumbnailUrl: video.thumbnailUrl,
                 durationSeconds: video.durationSeconds,
                 viewsCount: video.viewsCount,
+                likesCount: video.likesCount,
+                commentsCount: video.commentsCount,
                 channelHandle: video.channelHandle,
                 channelName: video.channelName,
                 channelAvatarUrl: video.channelAvatarUrl,

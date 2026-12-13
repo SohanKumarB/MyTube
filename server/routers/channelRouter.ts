@@ -3,6 +3,7 @@ import { z } from "zod";
 import { normalizeHandle } from "../_core/localAuth";
 import { protectedProcedure, publicProcedure, router } from "../_core/trpc";
 import * as db from "../db";
+import * as socialDb from "../socialDb";
 
 const SAFE_ASSET_URL_REGEX =
   /^\/api\/media\/asset\/(avatars|banners)\/[a-zA-Z0-9_-]+\.(png|jpg|jpeg|webp)$/;
@@ -140,14 +141,19 @@ export const channelRouter = router({
       }
 
       const isOwner = ctx.user?.id === channel.userId;
-      const videos = isOwner
-        ? await db.listUserVideos(channel.userId)
-        : await db.listPublicVideos({ channelUserId: channel.userId, limit: 50 });
+      const [videos, subState] = await Promise.all([
+        isOwner
+          ? db.listUserVideos(channel.userId)
+          : db.listPublicVideos({ channelUserId: channel.userId, limit: 50 }),
+        socialDb.getChannelSubscriptionState(channel.handle, ctx.user),
+      ]);
 
       return {
         channel,
         isOwner,
         videos,
+        subscriberCount: subState.subscriberCount,
+        isSubscribed: subState.isSubscribed,
       };
     }),
 });

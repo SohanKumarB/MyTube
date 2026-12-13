@@ -268,7 +268,10 @@ export const comments = sqliteTable(
       .$defaultFn(() => new Date())
       .$onUpdateFn(() => new Date()),
   },
-  (table) => [index("comments_video_idx").on(table.videoId, table.createdAt)]
+  (table) => [
+    index("comments_video_idx").on(table.videoId, table.createdAt),
+    index("comments_parent_idx").on(table.parentId, table.createdAt),
+  ]
 );
 
 export const videoLikes = sqliteTable(
@@ -301,7 +304,10 @@ export const subscriptions = sqliteTable(
       .notNull()
       .$defaultFn(() => new Date()),
   },
-  (table) => [primaryKey({ columns: [table.subscriberId, table.channelUserId] })]
+  (table) => [
+    primaryKey({ columns: [table.subscriberId, table.channelUserId] }),
+    index("subscriptions_channel_idx").on(table.channelUserId, table.createdAt),
+  ]
 );
 
 export const watchHistory = sqliteTable(
