@@ -846,7 +846,7 @@ export async function getVideoDetailsByPublicId(publicId: string): Promise<Video
   return rows[0] ?? null;
 }
 
-function escapeSqlLikePattern(raw: string): string {
+export function escapeSqlLikePattern(raw: string): string {
   return raw.replace(/[\\%_]/g, "\\$&");
 }
 

@@ -63,13 +63,16 @@ const LIBRARY_ITEMS: NavItem[] = [
   {
     label: "Playlists",
     href: "/playlists",
-    match: (loc, search) => loc === "/playlists" && !search.includes("tab=watch-later"),
+    match: (loc, search) =>
+      (loc === "/playlists" && !search.includes("tab=watch-later")) ||
+      loc.startsWith("/playlists/"),
     icon: ListVideo,
   },
   {
     label: "Watch Later",
-    href: "/playlists?tab=watch-later",
-    match: (loc, search) => loc === "/playlists" && search.includes("tab=watch-later"),
+    href: "/watch-later",
+    match: (loc, search) =>
+      loc === "/watch-later" || (loc === "/playlists" && search.includes("tab=watch-later")),
     icon: Clock,
   },
   {

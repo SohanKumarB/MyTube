@@ -8,6 +8,7 @@ import ExplorePage from "@/pages/ExplorePage";
 import HistoryPage from "@/pages/HistoryPage";
 import HomePage from "@/pages/HomePage";
 import NotFound from "@/pages/NotFound";
+import PlaylistDetailPage from "@/pages/PlaylistDetailPage";
 import PlaylistsPage from "@/pages/PlaylistsPage";
 import SearchPage from "@/pages/SearchPage";
 import SettingsPage from "@/pages/SettingsPage";
@@ -15,6 +16,7 @@ import StudioPage from "@/pages/StudioPage";
 import StudyPage from "@/pages/StudyPage";
 import SubscriptionsPage from "@/pages/SubscriptionsPage";
 import UploadPage from "@/pages/UploadPage";
+import WatchLaterPage from "@/pages/WatchLaterPage";
 import WatchPage from "@/pages/WatchPage";
 import { Route, Switch } from "wouter";
 import ErrorBoundary from "./components/ErrorBoundary";
@@ -31,6 +33,8 @@ function Router() {
         <Route path="/channel/:handle" component={ChannelPage} />
         <Route path="/upload" component={UploadPage} />
         <Route path="/playlists" component={PlaylistsPage} />
+        <Route path="/playlists/:id" component={PlaylistDetailPage} />
+        <Route path="/watch-later" component={WatchLaterPage} />
         <Route path="/history" component={HistoryPage} />
         <Route path="/subscriptions" component={SubscriptionsPage} />
         <Route path="/study" component={StudyPage} />

@@ -1,6 +1,7 @@
 import { useAuth } from "@/_core/hooks/useAuth";
 import { AIStatusBanner } from "@/components/common/AIStatusBanner";
 import { EmptyState } from "@/components/common/EmptyState";
+import { SaveToPlaylistDialog } from "@/components/video/SaveToPlaylistDialog";
 import { SubscribeButton } from "@/components/video/SubscribeButton";
 import { VideoComments } from "@/components/video/VideoComments";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -9,31 +10,41 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatRelativeDate } from "@/lib/format";
+import { submitSafely } from "@/lib/pagination";
 import { trpc } from "@/lib/trpc";
+import { WatchHistorySyncController } from "@/lib/watchHistorySync";
 import { formatDuration } from "@/lib/youtube";
 import {
   ArrowLeft,
+  Check,
+  Clock,
   Eye,
   EyeOff,
   Globe,
   LayoutDashboard,
+  ListPlus,
+  ListVideo,
   Lock,
   Play,
   Share2,
   ThumbsUp,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Link, useLocation, useParams } from "wouter";
+import { Link, useLocation, useParams, useSearch } from "wouter";
 import { toast } from "sonner";
 
 export default function WatchPage() {
   const params = useParams<{ id: string }>();
   const [, setLocation] = useLocation();
+  const search = useSearch();
+  const playlistPublicId = new URLSearchParams(search).get("list") ?? "";
   const { isAuthenticated } = useAuth();
   const utils = trpc.useUtils();
   const publicId = params.id ?? "";
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const countedForRef = useRef<string | null>(null);
   const [liveViews, setLiveViews] = useState<number | null>(null);
+  const [saveDialogOpen, setSaveDialogOpen] = useState(false);
 
   const videoQuery = trpc.video.getById.useQuery(
     { publicId },
@@ -43,6 +54,14 @@ export default function WatchPage() {
     { publicId },
     { enabled: Boolean(publicId) && Boolean(videoQuery.data), retry: false }
   );
+  const watchLaterIdsQuery = trpc.watchLater.listVideoIds.useQuery(undefined, {
+    enabled: isAuthenticated,
+    staleTime: 30_000,
+  });
+  const playlistQueueQuery = trpc.playlist.getById.useQuery(
+    { playlistPublicId },
+    { enabled: Boolean(playlistPublicId), retry: false }
+  );
   const upNextQuery = trpc.video.listFeed.useQuery(
     { excludePublicId: publicId, sort: "recent", limit: 8 },
     { enabled: Boolean(publicId) }
@@ -50,6 +69,55 @@ export default function WatchPage() {
 
   const incrementViewMutation = trpc.video.incrementView.useMutation({
     onSuccess: (data) => setLiveViews(data.viewsCount),
+  });
+  const recordHistoryMutation = trpc.history.recordView.useMutation();
+  const recordHistoryMutateRef = useRef(recordHistoryMutation.mutateAsync);
+  recordHistoryMutateRef.current = recordHistoryMutation.mutateAsync;
+
+  const historySyncRef = useRef<WatchHistorySyncController | null>(null);
+  if (historySyncRef.current === null) {
+    historySyncRef.current = new WatchHistorySyncController({
+      throttleMs: 12_000,
+      onSync: (targetPublicId, progressSeconds, meta) => {
+        void submitSafely(async () => {
+          await recordHistoryMutateRef.current({
+            videoPublicId: targetPublicId,
+            progressSeconds,
+          });
+          if (meta.isInitial || meta.isFinal) {
+            await utils.history.list.invalidate();
+          }
+        });
+      },
+    });
+  }
+
+  useEffect(() => {
+    return () => {
+      historySyncRef.current?.dispose();
+    };
+  }, []);
+  const saveWatchLaterMutation = trpc.watchLater.save.useMutation({
+    onSuccess: async (res) => {
+      await Promise.all([
+        utils.watchLater.listVideoIds.invalidate(),
+        utils.watchLater.list.invalidate(),
+        utils.playlist.saveStateForVideo.invalidate({ videoPublicId: publicId }),
+      ]);
+      toast.success(res.alreadyPresent ? "Already in Watch Later" : "Saved to Watch Later");
+    },
+    onError: (err) => toast.error(err.message || "Could not save to Watch Later."),
+  });
+  const removeWatchLaterMutation = trpc.watchLater.remove.useMutation({
+    onSuccess: async () => {
+      await Promise.all([
+        utils.watchLater.listVideoIds.invalidate(),
+        utils.watchLater.list.invalidate(),
+        utils.playlist.saveStateForVideo.invalidate({ videoPublicId: publicId }),
+      ]);
+      toast.success("Removed from Watch Later");
+    },
+    onError: (err) => toast.error(err.message || "Could not remove from Watch Later."),
   });
 
   const likeMutation = trpc.engagement.likeVideo.useMutation({
@@ -70,13 +138,29 @@ export default function WatchPage() {
 
   useEffect(() => {
     countedForRef.current = null;
+    historySyncRef.current?.setVideo(publicId || null);
     setLiveViews(null);
   }, [publicId]);
 
+  useEffect(() => {
+    const loadedId = videoQuery.data?.publicId;
+    if (!isAuthenticated || !loadedId) return;
+    historySyncRef.current?.recordInitialOpen(loadedId);
+  }, [isAuthenticated, videoQuery.data?.publicId]);
+
+  const syncHistoryProgress = (force = false) => {
+    if (!isAuthenticated || !publicId || !videoQuery.data) return;
+    const progress = videoRef.current ? Math.floor(videoRef.current.currentTime || 0) : 0;
+    historySyncRef.current?.syncProgress(publicId, progress, { force });
+  };
+
   const handleFirstPlay = () => {
-    if (!publicId || countedForRef.current === publicId) return;
-    countedForRef.current = publicId;
-    incrementViewMutation.mutate({ publicId });
+    if (!publicId) return;
+    if (countedForRef.current !== publicId) {
+      countedForRef.current = publicId;
+      incrementViewMutation.mutate({ publicId });
+    }
+    syncHistoryProgress(false);
   };
 
   const handleShare = async () => {
@@ -99,6 +183,31 @@ export default function WatchPage() {
     } else {
       likeMutation.mutate({ publicId });
     }
+  };
+
+  const inWatchLater = Boolean(watchLaterIdsQuery.data?.includes(publicId));
+  const isWatchLaterPending = saveWatchLaterMutation.isPending || removeWatchLaterMutation.isPending;
+
+  const handleToggleWatchLater = () => {
+    if (!isAuthenticated) {
+      toast.info("Sign in to save videos to Watch Later.");
+      setLocation("/auth");
+      return;
+    }
+    if (inWatchLater) {
+      void submitSafely(() => removeWatchLaterMutation.mutateAsync({ videoPublicId: publicId }));
+    } else {
+      void submitSafely(() => saveWatchLaterMutation.mutateAsync({ videoPublicId: publicId }));
+    }
+  };
+
+  const handleOpenSaveDialog = () => {
+    if (!isAuthenticated) {
+      toast.info("Sign in to save videos to playlists.");
+      setLocation("/auth");
+      return;
+    }
+    setSaveDialogOpen(true);
   };
 
   if (videoQuery.isLoading) {
@@ -182,6 +291,7 @@ export default function WatchPage() {
         <div className="space-y-4 lg:col-span-8">
           <div className="overflow-hidden rounded-xl border border-border bg-black shadow-sm">
             <video
+              ref={videoRef}
               key={video.publicId}
               src={video.videoUrl}
               poster={video.thumbnailUrl ?? undefined}
@@ -189,6 +299,8 @@ export default function WatchPage() {
               playsInline
               preload="metadata"
               onPlay={handleFirstPlay}
+              onPause={() => syncHistoryProgress(false)}
+              onEnded={() => syncHistoryProgress(true)}
               className="aspect-video w-full bg-black"
             />
           </div>
@@ -228,6 +340,28 @@ export default function WatchPage() {
                   >
                     <ThumbsUp className="h-4 w-4" />
                     <span>{likesCount.toLocaleString()}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant={inWatchLater ? "default" : "outline"}
+                    size="sm"
+                    disabled={isWatchLaterPending}
+                    onClick={handleToggleWatchLater}
+                    className="gap-1.5 rounded-full"
+                    aria-pressed={inWatchLater}
+                  >
+                    {inWatchLater ? <Check className="h-4 w-4" /> : <Clock className="h-4 w-4" />}
+                    <span>Watch Later</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={handleOpenSaveDialog}
+                    className="gap-1.5 rounded-full"
+                  >
+                    <ListPlus className="h-4 w-4" />
+                    <span>Save</span>
                   </Button>
                   <Button
                     type="button"
@@ -293,6 +427,62 @@ export default function WatchPage() {
 
         {/* Up Next Rail */}
         <div className="space-y-3 lg:col-span-4">
+          {playlistQueueQuery.data && (
+            <Card>
+              <CardHeader className="pb-2">
+                <div className="flex items-center justify-between gap-2">
+                  <CardTitle className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                    <ListVideo className="h-3.5 w-3.5" />
+                    {playlistQueueQuery.data.title}
+                  </CardTitle>
+                  <Link
+                    href={`/playlists/${playlistQueueQuery.data.publicId}`}
+                    className="text-[11px] font-semibold text-primary hover:underline"
+                  >
+                    View all
+                  </Link>
+                </div>
+              </CardHeader>
+              <CardContent className="max-h-72 space-y-2 overflow-y-auto">
+                {playlistQueueQuery.data.items.map((item, idx) => {
+                  const isCurrent = item.video.publicId === video.publicId;
+                  return (
+                    <Link
+                      key={item.id}
+                      href={`/watch/${item.video.publicId}?list=${playlistQueueQuery.data!.publicId}`}
+                      className={`flex items-center gap-2.5 rounded-lg p-1.5 transition-colors ${
+                        isCurrent ? "bg-accent text-accent-foreground" : "hover:bg-muted/60"
+                      }`}
+                    >
+                      <span className="w-4 shrink-0 text-center text-[11px] font-semibold text-muted-foreground">
+                        {idx + 1}
+                      </span>
+                      <div className="relative aspect-video w-20 shrink-0 overflow-hidden rounded bg-muted">
+                        {item.video.thumbnailUrl ? (
+                          <img
+                            src={item.video.thumbnailUrl}
+                            alt={item.video.title}
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <div className="flex h-full w-full items-center justify-center text-muted-foreground">
+                            <Play className="h-3.5 w-3.5" />
+                          </div>
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="line-clamp-2 text-xs font-semibold">{item.video.title}</p>
+                        <p className="truncate text-[11px] text-muted-foreground">
+                          {item.video.channelName}
+                        </p>
+                      </div>
+                    </Link>
+                  );
+                })}
+              </CardContent>
+            </Card>
+          )}
+
           <Card>
             <CardHeader className="pb-3">
               <CardTitle className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
@@ -342,6 +532,12 @@ export default function WatchPage() {
           </Card>
         </div>
       </div>
+      <SaveToPlaylistDialog
+        open={saveDialogOpen}
+        onOpenChange={setSaveDialogOpen}
+        videoPublicId={video.publicId}
+        videoTitle={video.title}
+      />
     </div>
   );
 }

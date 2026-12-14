@@ -22,7 +22,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { formatRelativeDate } from "@/lib/format";
 import { uploadBinaryWithProgress } from "@/lib/mediaUpload";
 import { trpc } from "@/lib/trpc";
-import { Film, ImagePlus, LoaderCircle, Pencil, Users, UserX } from "lucide-react";
+import { Film, Globe, ImagePlus, ListVideo, LoaderCircle, Pencil, Play, Users, UserX } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useLocation, useParams } from "wouter";
 import { toast } from "sonner";
@@ -41,6 +41,11 @@ export default function ChannelPage() {
 
   const canViewSubscribers = Boolean(
     channelQuery.data?.isOwner || user?.role === "admin"
+  );
+
+  const publicPlaylistsQuery = trpc.playlist.listByChannel.useQuery(
+    { channelHandle: handle },
+    { enabled: Boolean(handle) && Boolean(channelQuery.data), staleTime: 15_000 }
   );
 
   const subscribersQuery = trpc.subscription.listSubscribers.useQuery(
@@ -273,6 +278,9 @@ export default function ChannelPage() {
           <TabsTrigger value="videos" className="gap-1.5">
             <Film className="h-3.5 w-3.5" /> Videos ({videos.length})
           </TabsTrigger>
+          <TabsTrigger value="playlists" className="gap-1.5">
+            <ListVideo className="h-3.5 w-3.5" /> Playlists ({(publicPlaylistsQuery.data ?? []).length})
+          </TabsTrigger>
           {canViewSubscribers && (
             <TabsTrigger value="subscribers" className="gap-1.5">
               <Users className="h-3.5 w-3.5" /> Subscribers ({subscriberCount})
@@ -312,6 +320,60 @@ export default function ChannelPage() {
                     createdAtLabel: formatRelativeDate(video.createdAt),
                   }}
                 />
+              ))}
+            </div>
+          )}
+        </TabsContent>
+
+        <TabsContent value="playlists" className="mt-4">
+          {(publicPlaylistsQuery.data ?? []).length === 0 ? (
+            <EmptyState
+              icon={ListVideo}
+              title={`No public playlists on @${channel.handle} yet`}
+              description="Public playlists curated by this creator will appear here."
+            />
+          ) : (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {(publicPlaylistsQuery.data ?? []).map((playlist) => (
+                <Card key={playlist.publicId} className="group overflow-hidden">
+                  <Link href={`/playlists/${playlist.publicId}`} className="block">
+                    <div className="relative aspect-video w-full overflow-hidden bg-muted">
+                      {playlist.thumbnailUrl ? (
+                        <img
+                          src={playlist.thumbnailUrl}
+                          alt={playlist.title}
+                          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                        />
+                      ) : (
+                        <div className="flex h-full w-full items-center justify-center bg-accent/50 text-muted-foreground">
+                          <ListVideo className="h-8 w-8" />
+                        </div>
+                      )}
+                      <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded bg-black/80 px-2 py-0.5 text-[11px] font-semibold text-white">
+                        <Play className="h-3 w-3" />
+                        {playlist.videoCount} video{playlist.videoCount === 1 ? "" : "s"}
+                      </span>
+                    </div>
+                  </Link>
+                  <CardContent className="space-y-1.5 p-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <Link href={`/playlists/${playlist.publicId}`} className="min-w-0">
+                        <h3 className="truncate font-semibold text-foreground hover:text-primary">
+                          {playlist.title}
+                        </h3>
+                      </Link>
+                      <Badge variant="outline" className="shrink-0 gap-1 text-[10px]">
+                        <Globe className="h-3 w-3" />
+                        Public
+                      </Badge>
+                    </div>
+                    {playlist.description && (
+                      <p className="line-clamp-2 text-xs text-muted-foreground">
+                        {playlist.description}
+                      </p>
+                    )}
+                  </CardContent>
+                </Card>
               ))}
             </div>
           )}

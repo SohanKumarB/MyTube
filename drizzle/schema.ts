@@ -1,4 +1,4 @@
-import { relations } from "drizzle-orm";
+import { relations, sql } from "drizzle-orm";
 import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 /**
@@ -224,7 +224,12 @@ export const playlists = sqliteTable(
       .$defaultFn(() => new Date())
       .$onUpdateFn(() => new Date()),
   },
-  (table) => [index("playlists_user_idx").on(table.userId)]
+  (table) => [
+    index("playlists_user_idx").on(table.userId),
+    uniqueIndex("playlists_watch_later_unique_idx")
+      .on(table.userId)
+      .where(sql`${table.isSystemWatchLater} = 1`),
+  ]
 );
 
 export const playlistItems = sqliteTable(

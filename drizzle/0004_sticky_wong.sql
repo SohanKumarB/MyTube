@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX `playlists_watch_later_unique_idx` ON `playlists` (`userId`) WHERE "playlists"."isSystemWatchLater" = 1;

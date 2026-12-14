@@ -29,6 +29,13 @@
       "when": 1797179270548,
       "tag": "0003_modern_secret_warriors",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1797181124157,
+      "tag": "0004_sticky_wong",
+      "breakpoints": true
     }
   ]
 }

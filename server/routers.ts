@@ -5,8 +5,11 @@ import { authRouter } from "./routers/authRouter";
 import { channelRouter } from "./routers/channelRouter";
 import { commentRouter } from "./routers/commentRouter";
 import { engagementRouter } from "./routers/engagementRouter";
+import { historyRouter } from "./routers/historyRouter";
+import { playlistRouter } from "./routers/playlistRouter";
 import { subscriptionRouter } from "./routers/subscriptionRouter";
 import { videoRouter } from "./routers/videoRouter";
+import { watchLaterRouter } from "./routers/watchLaterRouter";
 
 export const appRouter = router({
   system: systemRouter,
@@ -16,6 +19,9 @@ export const appRouter = router({
   engagement: engagementRouter,
   comment: commentRouter,
   subscription: subscriptionRouter,
+  playlist: playlistRouter,
+  watchLater: watchLaterRouter,
+  history: historyRouter,
   categories: router({
     list: publicProcedure.query(async () => db.listCategories()),
   }),
