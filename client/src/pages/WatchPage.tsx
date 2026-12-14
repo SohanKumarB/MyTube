@@ -11,6 +11,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatRelativeDate } from "@/lib/format";
 import { submitSafely } from "@/lib/pagination";
+import { PlaybackTelemetryController } from "@/lib/playbackHeartbeat";
 import { trpc } from "@/lib/trpc";
 import { WatchHistorySyncController } from "@/lib/watchHistorySync";
 import { formatDuration } from "@/lib/youtube";
@@ -74,6 +75,25 @@ export default function WatchPage() {
   const recordHistoryMutateRef = useRef(recordHistoryMutation.mutateAsync);
   recordHistoryMutateRef.current = recordHistoryMutation.mutateAsync;
 
+  const startTelemetryMutation = trpc.analytics.startPlaybackSession.useMutation();
+  const startTelemetryMutateRef = useRef(startTelemetryMutation.mutateAsync);
+  startTelemetryMutateRef.current = startTelemetryMutation.mutateAsync;
+
+  const sendTelemetryHeartbeatMutation = trpc.analytics.recordPlaybackHeartbeat.useMutation();
+  const sendTelemetryHeartbeatMutateRef = useRef(sendTelemetryHeartbeatMutation.mutateAsync);
+  sendTelemetryHeartbeatMutateRef.current = sendTelemetryHeartbeatMutation.mutateAsync;
+
+  const telemetryRef = useRef<PlaybackTelemetryController | null>(null);
+  if (telemetryRef.current === null) {
+    telemetryRef.current = new PlaybackTelemetryController({
+      intervalMs: 15_000,
+      getPositionSeconds: () => videoRef.current?.currentTime ?? 0,
+      startSession: (targetPublicId) =>
+        startTelemetryMutateRef.current({ publicId: targetPublicId }),
+      sendHeartbeat: (payload) => sendTelemetryHeartbeatMutateRef.current(payload),
+    });
+  }
+
   const historySyncRef = useRef<WatchHistorySyncController | null>(null);
   if (historySyncRef.current === null) {
     historySyncRef.current = new WatchHistorySyncController({
@@ -93,8 +113,20 @@ export default function WatchPage() {
   }
 
   useEffect(() => {
+    const onVisibilityChange = () => {
+      if (typeof document === "undefined") return;
+      telemetryRef.current?.setPageVisible(document.visibilityState === "visible");
+    };
+    if (typeof document !== "undefined") {
+      telemetryRef.current?.setPageVisible(document.visibilityState === "visible");
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
     return () => {
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
       historySyncRef.current?.dispose();
+      telemetryRef.current?.dispose();
     };
   }, []);
   const saveWatchLaterMutation = trpc.watchLater.save.useMutation({
@@ -139,6 +171,7 @@ export default function WatchPage() {
   useEffect(() => {
     countedForRef.current = null;
     historySyncRef.current?.setVideo(publicId || null);
+    telemetryRef.current?.setVideo(publicId || null);
     setLiveViews(null);
   }, [publicId]);
 
@@ -299,8 +332,22 @@ export default function WatchPage() {
               playsInline
               preload="metadata"
               onPlay={handleFirstPlay}
-              onPause={() => syncHistoryProgress(false)}
-              onEnded={() => syncHistoryProgress(true)}
+              onPlaying={() => {
+                telemetryRef.current?.setBuffering(false);
+                telemetryRef.current?.setPlaying(true);
+              }}
+              onWaiting={() => telemetryRef.current?.setBuffering(true)}
+              onPause={() => {
+                telemetryRef.current?.setPlaying(false);
+                syncHistoryProgress(false);
+              }}
+              onEnded={() => {
+                telemetryRef.current?.handleEnded();
+                syncHistoryProgress(true);
+              }}
+              onError={() => {
+                telemetryRef.current?.handleError();
+              }}
               className="aspect-video w-full bg-black"
             />
           </div>

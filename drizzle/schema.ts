@@ -293,7 +293,10 @@ export const videoLikes = sqliteTable(
       .notNull()
       .$defaultFn(() => new Date()),
   },
-  (table) => [primaryKey({ columns: [table.userId, table.videoId] })]
+  (table) => [
+    primaryKey({ columns: [table.userId, table.videoId] }),
+    index("video_likes_video_created_idx").on(table.videoId, table.createdAt),
+  ]
 );
 
 export const subscriptions = sqliteTable(
@@ -335,6 +338,32 @@ export const watchHistory = sqliteTable(
     index("watch_history_recent_idx").on(table.userId, table.watchedAt),
   ]
 );
+
+/**
+ * Daily UTC rollups per video for views and tracked watch-time telemetry.
+ * Populated forward from Stage C1 onward (never backfilled synthetically).
+ */
+export const videoDailyMetrics = sqliteTable(
+  "video_daily_metrics",
+  {
+    videoId: integer("videoId")
+      .notNull()
+      .references(() => videos.id, { onDelete: "cascade" }),
+    dayKey: text("dayKey").notNull(), // UTC YYYY-MM-DD
+    viewsCount: integer("viewsCount").default(0).notNull(),
+    watchSeconds: integer("watchSeconds").default(0).notNull(),
+    updatedAt: integer("updatedAt", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date())
+      .$onUpdateFn(() => new Date()),
+  },
+  (table) => [
+    primaryKey({ columns: [table.videoId, table.dayKey] }),
+    index("video_daily_metrics_day_idx").on(table.dayKey),
+  ]
+);
+
+export type VideoDailyMetric = typeof videoDailyMetrics.$inferSelect;
 
 export const usersRelations = relations(users, ({ one, many }) => ({
   channel: one(channels, { fields: [users.id], references: [channels.userId] }),

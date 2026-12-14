@@ -12,6 +12,7 @@ import {
   mediaUploads,
   userCredentials,
   users,
+  videoDailyMetrics,
   videos,
   type Channel,
   type InsertUser,
@@ -1069,13 +1070,46 @@ export async function deleteVideoAndCollectMedia(
   });
 }
 
-export async function incrementVideoViews(publicId: string): Promise<number> {
-  const db = await getDb();
-  const [updated] = await db
-    .update(videos)
-    .set({ viewsCount: sql`${videos.viewsCount} + 1` })
-    .where(eq(videos.publicId, publicId))
-    .returning({ viewsCount: videos.viewsCount });
+export function toUtcDayKey(date: Date = new Date()): string {
+  return date.toISOString().slice(0, 10);
+}
 
-  return updated?.viewsCount ?? 0;
+export async function incrementVideoViews(
+  publicId: string,
+  now: Date = new Date()
+): Promise<number> {
+  const db = await getDb();
+  const dayKey = toUtcDayKey(now);
+
+  return db.transaction((tx) => {
+    const updated = tx
+      .update(videos)
+      .set({ viewsCount: sql`${videos.viewsCount} + 1` })
+      .where(eq(videos.publicId, publicId))
+      .returning({ id: videos.id, viewsCount: videos.viewsCount })
+      .all()[0];
+
+    if (!updated) {
+      return 0;
+    }
+
+    tx.insert(videoDailyMetrics)
+      .values({
+        videoId: updated.id,
+        dayKey,
+        viewsCount: 1,
+        watchSeconds: 0,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: [videoDailyMetrics.videoId, videoDailyMetrics.dayKey],
+        set: {
+          viewsCount: sql`${videoDailyMetrics.viewsCount} + 1`,
+          updatedAt: now,
+        },
+      })
+      .run();
+
+    return updated.viewsCount;
+  });
 }

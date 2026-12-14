@@ -1,6 +1,7 @@
 import { useAuth } from "@/_core/hooks/useAuth";
 import { AIStatusBanner } from "@/components/common/AIStatusBanner";
 import { EmptyState } from "@/components/common/EmptyState";
+import { Skeleton } from "@/components/ui/skeleton";
 import { PageHeader } from "@/components/common/PageHeader";
 import {
   AlertDialog,
@@ -33,6 +34,7 @@ import { uploadBinaryWithProgress } from "@/lib/mediaUpload";
 import { trpc } from "@/lib/trpc";
 import { formatDuration } from "@/lib/youtube";
 import {
+  BarChart3,
   ExternalLink,
   Eye,
   Film,
@@ -45,9 +47,28 @@ import {
   Upload,
   User as UserIcon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { Link } from "wouter";
 import { toast } from "sonner";
+
+const LazyCreatorAnalyticsTab = lazy(() =>
+  import("@/components/analytics/CreatorAnalyticsTab").then((mod) => ({
+    default: mod.CreatorAnalyticsTab,
+  }))
+);
+
+function AnalyticsTabFallback() {
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {[1, 2, 3, 4].map((idx) => (
+          <Skeleton key={idx} className="h-28 w-full rounded-xl" />
+        ))}
+      </div>
+      <Skeleton className="h-80 w-full rounded-xl" />
+    </div>
+  );
+}
 
 export default function StudioPage() {
   const { user, isAuthenticated, loading } = useAuth();
@@ -64,6 +85,7 @@ export default function StudioPage() {
   const [editVisibility, setEditVisibility] = useState<"public" | "unlisted" | "private">("public");
   const [editCategoryId, setEditCategoryId] = useState<string>("");
   const [deletingVideo, setDeletingVideo] = useState<{ publicId: string; title: string } | null>(null);
+  const [activeTab, setActiveTab] = useState<string>("content");
 
   // Channel form state
   const [chName, setChName] = useState("");
@@ -223,10 +245,13 @@ export default function StudioPage() {
         </Card>
       </div>
 
-      <Tabs defaultValue="content">
+      <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList>
           <TabsTrigger value="content" className="gap-1.5">
             <Film className="h-3.5 w-3.5" /> Videos ({myVideos.length})
+          </TabsTrigger>
+          <TabsTrigger value="analytics" className="gap-1.5">
+            <BarChart3 className="h-3.5 w-3.5" /> Analytics
           </TabsTrigger>
           <TabsTrigger value="channel" className="gap-1.5">
             <UserIcon className="h-3.5 w-3.5" /> Channel Profile
@@ -312,6 +337,14 @@ export default function StudioPage() {
                 </TableBody>
               </Table>
             </Card>
+          )}
+        </TabsContent>
+
+        <TabsContent value="analytics" className="mt-4">
+          {activeTab === "analytics" && (
+            <Suspense fallback={<AnalyticsTabFallback />}>
+              <LazyCreatorAnalyticsTab />
+            </Suspense>
           )}
         </TabsContent>
 
