@@ -57,6 +57,13 @@
       "when": 1797417206140,
       "tag": "0007_strange_orphan",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1797421171139,
+      "tag": "0008_wooden_surge",
+      "breakpoints": true
     }
   ]
 }

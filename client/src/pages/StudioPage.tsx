@@ -1,6 +1,7 @@
 import { useAuth } from "@/_core/hooks/useAuth";
 import { AIStatusBanner } from "@/components/common/AIStatusBanner";
 import { EmptyState } from "@/components/common/EmptyState";
+import { TranscriptManagerDialog } from "@/components/studio/TranscriptManagerDialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { PageHeader } from "@/components/common/PageHeader";
 import {
@@ -43,6 +44,7 @@ import {
   LoaderCircle,
   Lock,
   Pencil,
+  Subtitles,
   Trash2,
   Upload,
   User as UserIcon,
@@ -85,6 +87,9 @@ export default function StudioPage() {
   const [editVisibility, setEditVisibility] = useState<"public" | "unlisted" | "private">("public");
   const [editCategoryId, setEditCategoryId] = useState<string>("");
   const [deletingVideo, setDeletingVideo] = useState<{ publicId: string; title: string } | null>(null);
+  const [transcriptVideo, setTranscriptVideo] = useState<{ publicId: string; title: string } | null>(
+    null
+  );
   const [activeTab, setActiveTab] = useState<string>("content");
 
   // Channel form state
@@ -320,6 +325,27 @@ export default function StudioPage() {
                         {formatRelativeDate(video.createdAt)}
                       </TableCell>
                       <TableCell className="text-right space-x-1">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          aria-label={`Manage captions for ${video.title}`}
+                          disabled={video.status === "blocked"}
+                          title={
+                            video.status === "blocked"
+                              ? "Blocked videos cannot be modified"
+                              : video.hasCaptions
+                                ? "Captions active — click to manage transcript"
+                                : "Add captions or transcript"
+                          }
+                          onClick={() => {
+                            if (video.status === "blocked") return;
+                            setTranscriptVideo({ publicId: video.publicId, title: video.title });
+                          }}
+                        >
+                          <Subtitles
+                            className={`h-4 w-4 ${video.hasCaptions ? "text-primary" : ""}`}
+                          />
+                        </Button>
                         <Button
                           asChild
                           variant="ghost"
@@ -596,6 +622,13 @@ export default function StudioPage() {
       </AlertDialog>
 
       <AIStatusBanner />
+
+      <TranscriptManagerDialog
+        open={Boolean(transcriptVideo)}
+        onOpenChange={(open) => !open && setTranscriptVideo(null)}
+        videoPublicId={transcriptVideo?.publicId ?? ""}
+        videoTitle={transcriptVideo?.title ?? ""}
+      />
     </div>
   );
 }

@@ -3,6 +3,7 @@ export {
   getAIProviders,
   getAIStatus,
   resolveAIProvider,
+  sanitizeProviderErrorMessage,
   type AIGenerateTextRequest,
   type AIGenerateTextResult,
   type AIProvider,

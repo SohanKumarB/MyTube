@@ -17,12 +17,15 @@ export interface AIStatus {
   message: string;
 }
 
+const DEFAULT_PROVIDER_TIMEOUT_MS = 30_000;
+
 export interface AIGenerateTextRequest {
   prompt: string;
   systemPrompt?: string;
   maxTokens?: number;
   temperature?: number;
   preferredProvider?: AIProviderId;
+  timeoutMs?: number;
 }
 
 export type AIGenerateTextResult =
@@ -45,6 +48,19 @@ export interface AIProvider {
   readonly priority: number;
   isAvailable(): boolean;
   generateText(request: AIGenerateTextRequest): Promise<AIGenerateTextResult>;
+}
+
+export function sanitizeProviderErrorMessage(message: string): string {
+  let clean = message;
+  for (const secret of [ENV.openaiApiKey, ENV.geminiApiKey, ENV.forgeApiKey]) {
+    const trimmed = secret.trim();
+    if (trimmed.length > 0) {
+      clean = clean.split(trimmed).join("[REDACTED]");
+    }
+  }
+  clean = clean.replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer [REDACTED]");
+  clean = clean.replace(/([?&]key=)[^&\s]+/gi, "$1[REDACTED]");
+  return clean;
 }
 
 const UNAVAILABLE_MESSAGE =
@@ -76,6 +92,7 @@ class OpenAIProvider implements AIProvider {
         "Content-Type": "application/json",
         Authorization: `Bearer ${ENV.openaiApiKey}`,
       },
+      signal: AbortSignal.timeout(request.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS),
       body: JSON.stringify({
         model,
         messages,
@@ -126,11 +143,15 @@ class GeminiProvider implements AIProvider {
     }
 
     const model = process.env.GEMINI_MODEL?.trim() || "gemini-2.0-flash";
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(ENV.geminiApiKey)}`;
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 
     const response = await fetch(endpoint, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": ENV.geminiApiKey,
+      },
+      signal: AbortSignal.timeout(request.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS),
       body: JSON.stringify({
         ...(request.systemPrompt
           ? { systemInstruction: { parts: [{ text: request.systemPrompt }] } }
@@ -273,11 +294,12 @@ export async function generateAIText(request: AIGenerateTextRequest): Promise<AI
   try {
     return await provider.generateText(request);
   } catch (error) {
+    const rawMsg = error instanceof Error ? error.message : "AI provider invocation failed.";
     return {
       ok: false,
       code: "AI_PROVIDER_ERROR",
       provider: provider.id,
-      message: error instanceof Error ? error.message : "AI provider invocation failed.",
+      message: sanitizeProviderErrorMessage(rawMsg),
     };
   }
 }

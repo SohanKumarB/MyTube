@@ -5,6 +5,7 @@ import { SaveToPlaylistDialog } from "@/components/video/SaveToPlaylistDialog";
 import { ReportVideoDialog } from "@/components/video/ReportVideoDialog";
 import { SubscribeButton } from "@/components/video/SubscribeButton";
 import { VideoComments } from "@/components/video/VideoComments";
+import { VideoTranscriptPanel } from "@/components/video/VideoTranscriptPanel";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -32,6 +33,7 @@ import {
   Lock,
   Play,
   Share2,
+  Subtitles,
   ThumbsUp,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -53,10 +55,15 @@ export default function WatchPage() {
   const [liveViews, setLiveViews] = useState<number | null>(null);
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const [reportDialogOpen, setReportDialogOpen] = useState(false);
+  const [captionsEnabled, setCaptionsEnabled] = useState(false);
 
   const videoQuery = trpc.video.getById.useQuery(
     { publicId },
     { enabled: Boolean(publicId), retry: false }
+  );
+  const transcriptQuery = trpc.transcript.get.useQuery(
+    { publicId },
+    { enabled: Boolean(publicId) && Boolean(videoQuery.data), retry: false }
   );
   const likeStateQuery = trpc.engagement.getLikeState.useQuery(
     { publicId },
@@ -186,6 +193,17 @@ export default function WatchPage() {
     telemetryRef.current?.setVideo(publicId || null);
     setLiveViews(null);
   }, [publicId]);
+
+  useEffect(() => {
+    const tracks = videoRef.current?.textTracks;
+    if (!tracks || tracks.length === 0) return;
+    for (let i = 0; i < tracks.length; i += 1) {
+      const track = tracks[i];
+      if (track) {
+        track.mode = captionsEnabled ? "showing" : "hidden";
+      }
+    }
+  }, [captionsEnabled, transcriptQuery.data?.transcript?.captionsUrl, videoQuery.data?.publicId]);
 
   useEffect(() => {
     playerControllerRef.current?.syncLifecycle({
@@ -428,7 +446,18 @@ export default function WatchPage() {
                 telemetryRef.current?.handleError();
               }}
               className="aspect-video w-full bg-black"
-            />
+            >
+              {transcriptQuery.data?.transcript?.captionsUrl && (
+                <track
+                  key={transcriptQuery.data.transcript.captionsUrl}
+                  kind="subtitles"
+                  src={transcriptQuery.data.transcript.captionsUrl}
+                  srcLang={transcriptQuery.data.transcript.language}
+                  label={transcriptQuery.data.transcript.language.toUpperCase()}
+                  default={captionsEnabled}
+                />
+              )}
+            </video>
           </div>
 
           <Card>
@@ -499,6 +528,19 @@ export default function WatchPage() {
                     <Share2 className="h-4 w-4" />
                     Share
                   </Button>
+                  {transcriptQuery.data?.transcript?.captionsUrl && (
+                    <Button
+                      type="button"
+                      variant={captionsEnabled ? "default" : "outline"}
+                      size="sm"
+                      aria-pressed={captionsEnabled}
+                      onClick={() => setCaptionsEnabled((prev) => !prev)}
+                      className="gap-1.5 rounded-full"
+                    >
+                      <Subtitles className="h-4 w-4" />
+                      <span>{captionsEnabled ? "CC On" : "CC"}</span>
+                    </Button>
+                  )}
                   {!video.isOwner && (
                     <Button
                       type="button"
@@ -557,6 +599,22 @@ export default function WatchPage() {
               )}
             </CardContent>
           </Card>
+
+          <VideoTranscriptPanel
+            isLoading={transcriptQuery.isLoading}
+            isError={transcriptQuery.isError}
+            errorMessage={transcriptQuery.error?.message}
+            exists={Boolean(transcriptQuery.data?.exists)}
+            transcript={transcriptQuery.data?.transcript ?? null}
+            segments={transcriptQuery.data?.segments ?? []}
+            onSeekSeconds={(secs) => {
+              const el = videoRef.current;
+              if (!el) return;
+              const maxSecs = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : secs;
+              el.currentTime = Math.max(0, Math.min(secs, maxSecs));
+              syncHistoryProgress(false);
+            }}
+          />
 
           <VideoComments publicId={video.publicId} />
 

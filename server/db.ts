@@ -689,6 +689,7 @@ export interface VideoWithChannel {
   viewsCount: number;
   likesCount: number;
   commentsCount: number;
+  hasCaptions: boolean;
   createdAt: Date;
   updatedAt: Date;
   channelHandle: string;
@@ -716,6 +717,7 @@ export function videoWithChannelSelection() {
     viewsCount: videos.viewsCount,
     likesCount: sql<number>`(SELECT COUNT(*) FROM video_likes WHERE video_likes.videoId = ${videos.id} AND video_likes.value = 1)`.mapWith(Number),
     commentsCount: sql<number>`(SELECT COUNT(*) FROM comments WHERE comments.videoId = ${videos.id})`.mapWith(Number),
+    hasCaptions: sql<boolean>`EXISTS(SELECT 1 FROM video_transcripts WHERE video_transcripts.videoId = ${videos.id} AND video_transcripts.hasTimestamps = 1 AND video_transcripts.vttText IS NOT NULL)`.mapWith(Boolean),
     createdAt: videos.createdAt,
     updatedAt: videos.updatedAt,
     channelHandle: channels.handle,

@@ -4,6 +4,7 @@ import { ENV } from "./_core/env";
 import { expressRateLimit } from "./_core/rateLimit";
 import { sdk } from "./_core/sdk";
 import * as db from "./db";
+import { getAuthorizedCaptionsPayload, TranscriptDbError } from "./transcriptDb";
 import {
   deleteMediaFile,
   getMimeFromStorageKey,
@@ -301,6 +302,42 @@ export function registerMediaRoutes(app: Express): void {
   });
 
   // Public asset route strictly serves avatars and banners (never thumbnails or videos).
+  app.get("/api/media/captions/:publicId", async (req: Request, res: Response) => {
+    try {
+      const publicId = req.params.publicId ?? "";
+      if (!publicId || publicId.length > 32) {
+        res.status(404).json({ error: "Captions not found." });
+        return;
+      }
+
+      const user = await tryAuthenticate(req);
+      const captions = await getAuthorizedCaptionsPayload(publicId, user);
+      if (!captions) {
+        res.status(404).json({ error: "Captions not found." });
+        return;
+      }
+
+      // Unlisted, private, and non-ready videos must never be cached publicly.
+      const cacheControl =
+        captions.visibility === "public" && captions.status === "ready"
+          ? "public, max-age=3600"
+          : "private, no-store";
+
+      res.setHeader("Content-Type", "text/vtt; charset=utf-8");
+      res.setHeader("Cache-Control", cacheControl);
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.status(200).send(captions.vttText);
+    } catch (error) {
+      if (error instanceof TranscriptDbError) {
+        const status = error.code === "FORBIDDEN" ? 403 : 404;
+        res.status(status).json({ error: error.message });
+        return;
+      }
+      console.error("[MediaCaptions] Caption stream error:", error);
+      if (!res.headersSent) res.status(500).json({ error: "Unable to serve captions." });
+    }
+  });
+
   app.get("/api/media/asset/:bucket/:filename", async (req: Request, res: Response) => {
     const bucket = req.params.bucket ?? "";
     const filename = req.params.filename ?? "";

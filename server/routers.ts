@@ -11,6 +11,7 @@ import { historyRouter } from "./routers/historyRouter";
 import { playlistRouter } from "./routers/playlistRouter";
 import { reportRouter } from "./routers/reportRouter";
 import { subscriptionRouter } from "./routers/subscriptionRouter";
+import { transcriptRouter } from "./routers/transcriptRouter";
 import { videoRouter } from "./routers/videoRouter";
 import { watchLaterRouter } from "./routers/watchLaterRouter";
 
@@ -28,6 +29,7 @@ export const appRouter = router({
   history: historyRouter,
   analytics: analyticsRouter,
   report: reportRouter,
+  transcript: transcriptRouter,
   categories: router({
     list: publicProcedure.query(async () => db.listCategories()),
   }),

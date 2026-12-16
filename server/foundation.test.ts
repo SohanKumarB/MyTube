@@ -101,4 +101,47 @@ describe("AI provider abstraction", () => {
     expect(status.activeProvider).toBe("openai");
     expect(JSON.stringify(status)).not.toContain("sk-secret-do-not-expose");
   });
+
+  it("sends Gemini API key in x-goog-api-key header rather than URL query parameters and sanitizes errors", async () => {
+    vi.stubEnv("OPENAI_API_KEY", "");
+    vi.stubEnv("GEMINI_API_KEY", "AIzaSy-secret-gemini-key-never-url");
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: "Gemini OK" }] } }],
+        }),
+        { status: 200 }
+      )
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await generateAIText({
+      prompt: "Test prompt",
+      preferredProvider: "gemini",
+      timeoutMs: 5000,
+    });
+    expect(res).toMatchObject({ ok: true, provider: "gemini", text: "Gemini OK" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const [calledUrl, calledInit] = fetchMock.mock.calls[0]!;
+    expect(String(calledUrl)).not.toContain("?key=");
+    expect(String(calledUrl)).not.toContain("AIzaSy-secret-gemini-key-never-url");
+    expect((calledInit.headers as Record<string, string>)["x-goog-api-key"]).toBe(
+      "AIzaSy-secret-gemini-key-never-url"
+    );
+
+    // Ensure thrown network errors containing secrets are redacted
+    fetchMock.mockRejectedValueOnce(
+      new Error("Request failed to https://example.test/?key=AIzaSy-secret-gemini-key-never-url")
+    );
+    const errRes = await generateAIText({
+      prompt: "Test prompt",
+      preferredProvider: "gemini",
+    });
+    expect(errRes.ok).toBe(false);
+    if (!errRes.ok) {
+      expect(errRes.message).not.toContain("AIzaSy-secret-gemini-key-never-url");
+    }
+    vi.unstubAllGlobals();
+  });
 });

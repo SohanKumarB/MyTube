@@ -486,6 +486,85 @@ export const moderationAuditLogs = sqliteTable(
 
 export type ModerationAuditLog = typeof moderationAuditLogs.$inferSelect;
 
+export const TRANSCRIPT_SOURCE_TYPES = [
+  "creator_vtt",
+  "creator_srt",
+  "creator_text",
+  "provider_stt",
+] as const;
+
+export type TranscriptSourceType = (typeof TRANSCRIPT_SOURCE_TYPES)[number];
+
+export const AI_DISCLOSURE_VERSION = "v1" as const;
+export const AI_CONSENT_PURPOSE = "video_ai_processing" as const;
+
+/**
+ * Primary normalized video transcript & caption store (1 active transcript per video).
+ * Captures explicit creator consent metadata required before external AI provider egress.
+ */
+export const videoTranscripts = sqliteTable(
+  "video_transcripts",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    videoId: integer("videoId")
+      .notNull()
+      .unique()
+      .references(() => videos.id, { onDelete: "cascade" }),
+    sourceType: text("sourceType", { enum: TRANSCRIPT_SOURCE_TYPES }).notNull(),
+    language: text("language").default("en").notNull(),
+    version: integer("version").default(1).notNull(),
+    hasTimestamps: integer("hasTimestamps", { mode: "boolean" }).default(false).notNull(),
+    cueCount: integer("cueCount").default(0).notNull(),
+    wordCount: integer("wordCount").default(0).notNull(),
+    contentHash: text("contentHash").notNull(),
+    fullText: text("fullText").notNull(),
+    vttText: text("vttText"),
+    allowExternalAi: integer("allowExternalAi", { mode: "boolean" }).default(false).notNull(),
+    externalAiConsentAt: integer("externalAiConsentAt", { mode: "timestamp_ms" }),
+    externalAiConsentPurpose: text("externalAiConsentPurpose"),
+    externalAiDisclosureVersion: text("externalAiDisclosureVersion"),
+    createdByUserId: integer("createdByUserId").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: integer("createdAt", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updatedAt: integer("updatedAt", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date())
+      .$onUpdateFn(() => new Date()),
+  },
+  (table) => [uniqueIndex("video_transcripts_video_id_idx").on(table.videoId)]
+);
+
+export type VideoTranscript = typeof videoTranscripts.$inferSelect;
+
+/**
+ * Normalized timestamped caption & transcript cues belonging to an active video_transcripts row.
+ */
+export const videoTranscriptSegments = sqliteTable(
+  "video_transcript_segments",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    transcriptId: integer("transcriptId")
+      .notNull()
+      .references(() => videoTranscripts.id, { onDelete: "cascade" }),
+    videoId: integer("videoId")
+      .notNull()
+      .references(() => videos.id, { onDelete: "cascade" }),
+    cueIndex: integer("cueIndex").notNull(),
+    startMs: integer("startMs").notNull(),
+    endMs: integer("endMs").notNull(),
+    text: text("text").notNull(),
+  },
+  (table) => [
+    uniqueIndex("transcript_segments_transcript_cue_idx").on(table.transcriptId, table.cueIndex),
+    index("transcript_segments_video_start_idx").on(table.videoId, table.startMs),
+  ]
+);
+
+export type VideoTranscriptSegment = typeof videoTranscriptSegments.$inferSelect;
+
 export const usersRelations = relations(users, ({ one, many }) => ({
   channel: one(channels, { fields: [users.id], references: [channels.userId] }),
   videos: many(videos),
@@ -500,4 +579,5 @@ export const videosRelations = relations(videos, ({ one, many }) => ({
   author: one(users, { fields: [videos.userId], references: [users.id] }),
   category: one(categories, { fields: [videos.categoryId], references: [categories.id] }),
   comments: many(comments),
+  transcript: one(videoTranscripts, { fields: [videos.id], references: [videoTranscripts.videoId] }),
 }));
