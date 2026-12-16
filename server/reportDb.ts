@@ -174,8 +174,8 @@ export interface AdminReportListItem {
 export interface ModerationAuditEntry {
   id: number;
   action: ModerationAuditAction;
-  fromStatus: ReportStatus | null;
-  toStatus: ReportStatus;
+  fromStatus: string | null;
+  toStatus: string | null;
   note: string | null;
   createdAt: Date;
   actor: {
@@ -266,9 +266,11 @@ export async function submitVideoReport(
 
       tx.insert(moderationAuditLogs)
         .values({
+          targetType: "report",
           reportId: created.id,
           reportPublicId: created.publicId,
           videoId: accessibleVideo.id,
+          videoPublicId: accessibleVideo.publicId,
           actorUserId: reporter.id,
           action: "report_created",
           fromStatus: null,
@@ -643,9 +645,11 @@ export async function claimAdminReport(
 
     tx.insert(moderationAuditLogs)
       .values({
+        targetType: "report",
         reportId: existing.id,
         reportPublicId: existing.publicId,
         videoId: existing.videoId,
+        videoPublicId: existing.videoPublicId,
         actorUserId: moderatorId,
         action: "report_assigned",
         fromStatus: "pending",
@@ -739,9 +743,11 @@ export async function updateAdminReportStatus(
 
       tx.insert(moderationAuditLogs)
         .values({
+          targetType: "report",
           reportId: existing.id,
           reportPublicId: existing.publicId,
           videoId: existing.videoId,
+          videoPublicId: existing.videoPublicId,
           actorUserId: moderatorId,
           action: "report_status_changed",
           fromStatus: "pending",
@@ -811,9 +817,11 @@ export async function updateAdminReportStatus(
 
     tx.insert(moderationAuditLogs)
       .values({
+        targetType: "report",
         reportId: existing.id,
         reportPublicId: existing.publicId,
         videoId: existing.videoId,
+        videoPublicId: existing.videoPublicId,
         actorUserId: moderatorId,
         action: auditAction,
         fromStatus: "reviewing",

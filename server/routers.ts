@@ -1,6 +1,7 @@
 import { systemRouter } from "./_core/systemRouter";
 import { publicProcedure, router } from "./_core/trpc";
 import * as db from "./db";
+import { adminRouter } from "./routers/adminRouter";
 import { authRouter } from "./routers/authRouter";
 import { analyticsRouter } from "./routers/analyticsRouter";
 import { channelRouter } from "./routers/channelRouter";
@@ -16,6 +17,7 @@ import { watchLaterRouter } from "./routers/watchLaterRouter";
 export const appRouter = router({
   system: systemRouter,
   auth: authRouter,
+  admin: adminRouter,
   channel: channelRouter,
   video: videoRouter,
   engagement: engagementRouter,

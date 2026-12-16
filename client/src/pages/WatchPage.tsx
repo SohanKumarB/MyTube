@@ -275,6 +275,11 @@ export default function WatchPage() {
 
   if (videoQuery.isError || !videoQuery.data) {
     const isForbidden = videoQuery.error?.data?.code === "FORBIDDEN";
+    const errMsg = videoQuery.error?.message ?? "";
+    const isUnavailable =
+      isForbidden &&
+      (errMsg.toLowerCase().includes("unavailable") ||
+        errMsg.toLowerCase().includes("moderation"));
     return (
       <div className="mx-auto max-w-xl py-8 space-y-4">
         <Button asChild variant="ghost" size="sm" className="gap-1.5">
@@ -284,15 +289,23 @@ export default function WatchPage() {
           </Link>
         </Button>
         <EmptyState
-          icon={isForbidden ? Lock : EyeOff}
-          title={isForbidden ? "This video is private" : "Video not found"}
+          icon={isUnavailable ? EyeOff : isForbidden ? Lock : EyeOff}
+          title={
+            isUnavailable
+              ? "This video is unavailable"
+              : isForbidden
+                ? "This video is private"
+                : "Video not found"
+          }
           description={
-            isForbidden
-              ? "Only the video owner can watch this private video."
-              : "This video may have been deleted or the link is incorrect."
+            isUnavailable
+              ? errMsg || "This video is currently unavailable due to moderation."
+              : isForbidden
+                ? "Only the video owner can watch this private video."
+                : "This video may have been deleted or the link is incorrect."
           }
           primaryAction={{ label: "Browse Home Feed", href: "/" }}
-          secondaryAction={isForbidden ? { label: "Sign In", href: "/auth" } : undefined}
+          secondaryAction={isForbidden && !isUnavailable ? { label: "Sign In", href: "/auth" } : undefined}
         />
       </div>
     );

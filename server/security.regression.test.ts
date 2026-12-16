@@ -246,13 +246,21 @@ describe("Phase 3 Security Audit Regression Suite", () => {
 
     expect((await fetch(`${baseUrl}/api/media/video/${publicId}`)).status).toBe(403);
     expect((await fetch(`${baseUrl}/api/media/thumbnail/${publicId}`)).status).toBe(403);
+    // Stage C4 policy: a moderation-blocked video must not be playable by its owner either.
     expect(
       (
         await fetch(`${baseUrl}/api/media/video/${publicId}`, {
           headers: { Cookie: `${COOKIE_NAME}=${ownerCookie}` },
         })
       ).status
-    ).toBe(200);
+    ).toBe(403);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/media/thumbnail/${publicId}`, {
+          headers: { Cookie: `${COOKIE_NAME}=${ownerCookie}` },
+        })
+      ).status
+    ).toBe(403);
 
     await db.update(videos).set({ status: "processing" }).where(eq(videos.publicId, publicId));
     expect(
@@ -262,6 +270,13 @@ describe("Phase 3 Security Audit Regression Suite", () => {
         })
       ).status
     ).toBe(403);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/media/video/${publicId}`, {
+          headers: { Cookie: `${COOKIE_NAME}=${ownerCookie}` },
+        })
+      ).status
+    ).toBe(200);
   });
 
   it("prevents cross-user upload claims and duplicate claims, and cleans up replaced/abandoned media", async () => {

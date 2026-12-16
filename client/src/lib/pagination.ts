@@ -89,3 +89,52 @@ export function applyPaginatedDeletion<T>(
     resetCachedPages: currentOffset > 0,
   };
 }
+
+/**
+ * Reconciles an incoming paginated page with accumulated items so mutations or
+ * external refetches at offset > 0 never merge shifted pages into stale page 0 data.
+ */
+export function reconcilePaginatedPage<T>(
+  currentItems: readonly T[],
+  incomingItems: readonly T[],
+  offset: number,
+  isAppendRequest: boolean,
+  getKey: (item: T) => string | number
+): {
+  items: T[];
+  shouldResetToFirstPage: boolean;
+} {
+  if (offset === 0) {
+    return {
+      items: mergeUniqueByKey([], incomingItems, getKey),
+      shouldResetToFirstPage: false,
+    };
+  }
+
+  if (!isAppendRequest) {
+    return {
+      items: [...currentItems],
+      shouldResetToFirstPage: true,
+    };
+  }
+
+  return {
+    items: mergeUniqueByKey(currentItems, incomingItems, getKey),
+    shouldResetToFirstPage: false,
+  };
+}
+
+/**
+ * Computes clean unfiltered queue state when opening a report directly from the
+ * Moderator Overview activity feed so no hidden filters remain active.
+ */
+export function buildOverviewReportOpenState(reportPublicId: string) {
+  return {
+    activeTab: "moderation" as const,
+    selectedReportId: reportPublicId,
+    statusFilter: "all" as const,
+    categoryFilter: "all" as const,
+    searchInput: "",
+    debouncedSearch: "",
+  };
+}

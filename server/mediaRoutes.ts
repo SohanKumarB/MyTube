@@ -218,6 +218,11 @@ export function registerMediaRoutes(app: Express): void {
         return;
       }
 
+      if (video.status === "blocked") {
+        res.status(403).json({ error: "This video is unavailable." });
+        return;
+      }
+
       const user = await tryAuthenticate(req);
       const isOwner = Boolean(user && (user.id === video.userId || user.role === "admin"));
 
@@ -256,6 +261,11 @@ export function registerMediaRoutes(app: Express): void {
       const video = await db.getVideoRecordByPublicId(publicId);
       if (!video || !video.thumbnailStorageKey) {
         res.status(404).json({ error: "Thumbnail not found." });
+        return;
+      }
+
+      if (video.status === "blocked") {
+        res.status(403).json({ error: "Forbidden." });
         return;
       }
 

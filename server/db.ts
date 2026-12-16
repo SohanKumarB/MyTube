@@ -938,6 +938,9 @@ export async function updateVideoWithClaimedThumbnail(
     if (existing.userId !== actorUserId && !isAdmin) {
       throw new Error("VIDEO_FORBIDDEN");
     }
+    if (existing.status === "blocked") {
+      throw new Error("VIDEO_BLOCKED");
+    }
 
     const updates: Partial<typeof videos.$inferInsert> = {
       updatedAt: now,
@@ -1026,6 +1029,9 @@ export async function deleteVideoAndCollectMedia(
     }
     if (existing.userId !== actorUserId && !isAdmin) {
       throw new Error("VIDEO_FORBIDDEN");
+    }
+    if (existing.status === "blocked") {
+      throw new Error("VIDEO_BLOCKED");
     }
 
     const [deleted] = tx

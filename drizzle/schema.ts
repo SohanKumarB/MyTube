@@ -385,12 +385,19 @@ export const REPORT_STATUSES = [
 
 export type ReportStatus = (typeof REPORT_STATUSES)[number];
 
+export const MODERATION_AUDIT_TARGET_TYPES = ["report", "video"] as const;
+
+export type ModerationAuditTargetType = (typeof MODERATION_AUDIT_TARGET_TYPES)[number];
+
 export const MODERATION_AUDIT_ACTIONS = [
   "report_created",
   "report_assigned",
   "report_status_changed",
   "report_resolved",
   "report_dismissed",
+  "video_blocked",
+  "video_restored",
+  "video_visibility_changed",
 ] as const;
 
 export type ModerationAuditAction = (typeof MODERATION_AUDIT_ACTIONS)[number];
@@ -446,19 +453,23 @@ export const videoReports = sqliteTable(
 export type VideoReport = typeof videoReports.$inferSelect;
 
 /**
- * Append-only moderation audit trail recording report creation, claims, and resolutions.
+ * Append-only moderation audit trail recording report lifecycle events and deliberate video moderation actions.
  */
 export const moderationAuditLogs = sqliteTable(
   "moderation_audit_logs",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
+    targetType: text("targetType", { enum: MODERATION_AUDIT_TARGET_TYPES })
+      .default("report")
+      .notNull(),
     reportId: integer("reportId").references(() => videoReports.id, { onDelete: "set null" }),
-    reportPublicId: text("reportPublicId").notNull(),
+    reportPublicId: text("reportPublicId"),
     videoId: integer("videoId").references(() => videos.id, { onDelete: "set null" }),
+    videoPublicId: text("videoPublicId"),
     actorUserId: integer("actorUserId").references(() => users.id, { onDelete: "set null" }),
     action: text("action", { enum: MODERATION_AUDIT_ACTIONS }).notNull(),
-    fromStatus: text("fromStatus", { enum: REPORT_STATUSES }),
-    toStatus: text("toStatus", { enum: REPORT_STATUSES }).notNull(),
+    fromStatus: text("fromStatus"),
+    toStatus: text("toStatus"),
     note: text("note"),
     createdAt: integer("createdAt", { mode: "timestamp_ms" })
       .notNull()
@@ -467,6 +478,9 @@ export const moderationAuditLogs = sqliteTable(
   (table) => [
     index("moderation_audit_logs_report_created_idx").on(table.reportId, table.createdAt),
     index("moderation_audit_logs_actor_created_idx").on(table.actorUserId, table.createdAt),
+    index("moderation_audit_logs_video_created_idx").on(table.videoId, table.createdAt),
+    index("moderation_audit_logs_video_public_idx").on(table.videoPublicId, table.createdAt),
+    index("moderation_audit_logs_created_idx").on(table.createdAt),
   ]
 );
 

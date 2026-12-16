@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   applyPaginatedDeletion,
+  buildOverviewReportOpenState,
   mergeUniqueByKey,
   planHistorySearchSubmit,
+  reconcilePaginatedPage,
   submitSafely,
 } from "./pagination";
 
@@ -131,5 +133,67 @@ describe("applyPaginatedDeletion", () => {
     expect(next.totalCount).toBe(1);
     expect(next.nextOffsetState).toBe(0);
     expect(next.resetCachedPages).toBe(false);
+  });
+});
+
+describe("reconcilePaginatedPage", () => {
+  it("accumulates multiple pages via Load More without duplicating items, then requests reset on unexpected offset > 0 refetch", () => {
+    const page1 = Array.from({ length: 20 }, (_, i) => ({ publicId: `rep-${i + 1}` }));
+    const page2 = Array.from({ length: 20 }, (_, i) => ({ publicId: `rep-${i + 21}` }));
+
+    const afterPage1 = reconcilePaginatedPage([], page1, 0, false, (r) => r.publicId);
+    expect(afterPage1.shouldResetToFirstPage).toBe(false);
+    expect(afterPage1.items).toHaveLength(20);
+
+    const afterPage2 = reconcilePaginatedPage(
+      afterPage1.items,
+      page2,
+      20,
+      true,
+      (r) => r.publicId
+    );
+    expect(afterPage2.shouldResetToFirstPage).toBe(false);
+    expect(afterPage2.items).toHaveLength(40);
+    expect(new Set(afterPage2.items.map((r) => r.publicId)).size).toBe(40);
+
+    // Mutation or external invalidation refetches offset 20 without isAppendRequest -> forces reset to page 0
+    const shiftedPage2 = Array.from({ length: 20 }, (_, i) => ({ publicId: `rep-${i + 22}` }));
+    const onUnexpectedRefetch = reconcilePaginatedPage(
+      afterPage2.items,
+      shiftedPage2,
+      20,
+      false,
+      (r) => r.publicId
+    );
+    expect(onUnexpectedRefetch.shouldResetToFirstPage).toBe(true);
+
+    // Subsequent page 0 fetch replaces stale entries cleanly without skipped or duplicated items
+    const refreshedPage1 = Array.from({ length: 20 }, (_, i) => ({
+      publicId: `rep-${i + 2}`,
+    }));
+    const afterReset = reconcilePaginatedPage(
+      afterPage2.items,
+      refreshedPage1,
+      0,
+      false,
+      (r) => r.publicId
+    );
+    expect(afterReset.shouldResetToFirstPage).toBe(false);
+    expect(afterReset.items.map((r) => r.publicId)).toEqual(
+      refreshedPage1.map((r) => r.publicId)
+    );
+  });
+});
+
+describe("buildOverviewReportOpenState", () => {
+  it("resets status, category, and search filters when opening a report from Overview", () => {
+    expect(buildOverviewReportOpenState("rep-overview-99")).toEqual({
+      activeTab: "moderation",
+      selectedReportId: "rep-overview-99",
+      statusFilter: "all",
+      categoryFilter: "all",
+      searchInput: "",
+      debouncedSearch: "",
+    });
   });
 });

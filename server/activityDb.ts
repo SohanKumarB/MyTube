@@ -66,7 +66,7 @@ export interface WatchHistoryItemView {
 
 function ownerAccessibleVideoFilter(userId: number) {
   return or(
-    eq(videos.userId, userId),
+    and(eq(videos.userId, userId), ne(videos.status, "blocked")),
     and(eq(videos.status, "ready"), ne(videos.visibility, "private"))
   );
 }

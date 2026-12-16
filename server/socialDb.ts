@@ -32,6 +32,10 @@ export async function assertAccessibleVideo(
     throw new SocialError("NOT_FOUND", "Video not found.");
   }
 
+  if (video.status === "blocked") {
+    throw new SocialError("FORBIDDEN", "This video is unavailable.");
+  }
+
   const isOwner = Boolean(viewer && (viewer.id === video.userId || viewer.role === "admin"));
   if (video.visibility === "private" && !isOwner) {
     throw new SocialError("FORBIDDEN", "This video is private.");
@@ -363,6 +367,10 @@ export async function updateVideoComment(
 
   if (match.comment.userId !== user.id) {
     throw new SocialError("FORBIDDEN", "You can only edit your own comments.");
+  }
+
+  if (match.video.status === "blocked") {
+    throw new SocialError("FORBIDDEN", "This video is unavailable.");
   }
 
   const isVideoOwner = match.video.userId === user.id || user.role === "admin";

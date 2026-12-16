@@ -273,6 +273,7 @@ export default function StudioPage() {
                   <TableRow>
                     <TableHead>Video</TableHead>
                     <TableHead>Visibility</TableHead>
+                    <TableHead>Status</TableHead>
                     <TableHead>Duration</TableHead>
                     <TableHead>Views</TableHead>
                     <TableHead>Uploaded</TableHead>
@@ -293,6 +294,20 @@ export default function StudioPage() {
                       <TableCell>
                         <Badge variant="outline" className="capitalize">
                           {video.visibility}
+                        </Badge>
+                      </TableCell>
+                      <TableCell>
+                        <Badge
+                          variant={
+                            video.status === "blocked"
+                              ? "destructive"
+                              : video.status === "processing"
+                                ? "secondary"
+                                : "outline"
+                          }
+                          className="capitalize"
+                        >
+                          {video.status}
                         </Badge>
                       </TableCell>
                       <TableCell className="tabular-nums text-xs text-muted-foreground">
@@ -319,7 +334,14 @@ export default function StudioPage() {
                           variant="ghost"
                           size="icon"
                           aria-label={`Edit ${video.title}`}
+                          disabled={video.status === "blocked"}
+                          title={
+                            video.status === "blocked"
+                              ? "Blocked videos cannot be edited"
+                              : undefined
+                          }
                           onClick={() => {
+                            if (video.status === "blocked") return;
                             setEditingId(video.publicId);
                             setEditTitle(video.title);
                             setEditDescription(video.description ?? "");

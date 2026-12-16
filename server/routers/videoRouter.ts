@@ -48,6 +48,11 @@ function mapMediaMutationError(error: unknown): never {
           code: "FORBIDDEN",
           message: "You do not have permission to use or modify this media resource.",
         });
+      case "VIDEO_BLOCKED":
+        throw new TRPCError({
+          code: "FORBIDDEN",
+          message: "This video is blocked by moderation and cannot be edited.",
+        });
       case "UPLOAD_NOT_FOUND":
       case "THUMB_NOT_FOUND":
       case "UPLOAD_INVALID_BUCKET":
@@ -93,6 +98,13 @@ export const videoRouter = router({
         throw new TRPCError({ code: "NOT_FOUND", message: "Video not found." });
       }
 
+      if (video.status === "blocked") {
+        throw new TRPCError({
+          code: "FORBIDDEN",
+          message: "This video is unavailable due to moderation.",
+        });
+      }
+
       const isOwner = Boolean(ctx.user && (ctx.user.id === video.userId || ctx.user.role === "admin"));
       if (video.visibility === "private" && !isOwner) {
         throw new TRPCError({
@@ -120,6 +132,9 @@ export const videoRouter = router({
       const video = await db.getVideoRecordByPublicId(input.publicId);
       if (!video) {
         throw new TRPCError({ code: "NOT_FOUND", message: "Video not found." });
+      }
+      if (video.status === "blocked") {
+        throw new TRPCError({ code: "FORBIDDEN", message: "This video is unavailable." });
       }
       const isOwner = Boolean(ctx.user && (ctx.user.id === video.userId || ctx.user.role === "admin"));
       if ((video.visibility === "private" || video.status !== "ready") && !isOwner) {
