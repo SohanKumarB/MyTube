@@ -565,6 +565,118 @@ export const videoTranscriptSegments = sqliteTable(
 
 export type VideoTranscriptSegment = typeof videoTranscriptSegments.$inferSelect;
 
+export const AI_ARTIFACT_TYPES = ["summary", "chapters", "learning_notes"] as const;
+export type AiArtifactType = (typeof AI_ARTIFACT_TYPES)[number];
+
+export const AI_ARTIFACT_STATUSES = [
+  "ready",
+  "insufficient_context",
+  "skipped_no_timestamps",
+] as const;
+export type AiArtifactStatus = (typeof AI_ARTIFACT_STATUSES)[number];
+
+export const AI_JOB_STATUSES = [
+  "queued",
+  "processing",
+  "completed",
+  "failed",
+  "cancelled",
+] as const;
+export type AiJobStatus = (typeof AI_JOB_STATUSES)[number];
+
+/**
+ * Validated, versioned AI outputs generated from consented video transcripts.
+ * Stores one current artifact per (videoId, artifactType).
+ */
+export const videoAiArtifacts = sqliteTable(
+  "video_ai_artifacts",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    publicId: text("publicId").notNull().unique(),
+    videoId: integer("videoId")
+      .notNull()
+      .references(() => videos.id, { onDelete: "cascade" }),
+    transcriptId: integer("transcriptId")
+      .notNull()
+      .references(() => videoTranscripts.id, { onDelete: "cascade" }),
+    artifactType: text("artifactType", { enum: AI_ARTIFACT_TYPES }).notNull(),
+    transcriptVersion: integer("transcriptVersion").notNull(),
+    transcriptContentHash: text("transcriptContentHash").notNull(),
+    status: text("status", { enum: AI_ARTIFACT_STATUSES }).notNull(),
+    provider: text("provider"),
+    model: text("model"),
+    payloadJson: text("payloadJson").notNull(),
+    generatedByUserId: integer("generatedByUserId").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: integer("createdAt", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updatedAt: integer("updatedAt", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date())
+      .$onUpdateFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("video_ai_artifacts_public_id_idx").on(table.publicId),
+    uniqueIndex("video_ai_artifacts_video_type_idx").on(table.videoId, table.artifactType),
+    index("video_ai_artifacts_transcript_idx").on(table.transcriptId),
+  ]
+);
+
+export type VideoAiArtifact = typeof videoAiArtifacts.$inferSelect;
+
+/**
+ * Persistent SQLite job queue for background AI video intelligence generation.
+ */
+export const videoAiJobs = sqliteTable(
+  "video_ai_jobs",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    publicId: text("publicId").notNull().unique(),
+    videoId: integer("videoId")
+      .notNull()
+      .references(() => videos.id, { onDelete: "cascade" }),
+    transcriptId: integer("transcriptId")
+      .notNull()
+      .references(() => videoTranscripts.id, { onDelete: "cascade" }),
+    requestedByUserId: integer("requestedByUserId").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    artifactType: text("artifactType", { enum: AI_ARTIFACT_TYPES }).notNull(),
+    transcriptVersion: integer("transcriptVersion").notNull(),
+    transcriptContentHash: text("transcriptContentHash").notNull(),
+    status: text("status", { enum: AI_JOB_STATUSES }).default("queued").notNull(),
+    provider: text("provider"),
+    model: text("model"),
+    attempts: integer("attempts").default(0).notNull(),
+    errorCode: text("errorCode"),
+    errorMessage: text("errorMessage"),
+    leaseOwner: text("leaseOwner"),
+    lockedAt: integer("lockedAt", { mode: "timestamp_ms" }),
+    startedAt: integer("startedAt", { mode: "timestamp_ms" }),
+    completedAt: integer("completedAt", { mode: "timestamp_ms" }),
+    createdAt: integer("createdAt", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updatedAt: integer("updatedAt", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date())
+      .$onUpdateFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("video_ai_jobs_public_id_idx").on(table.publicId),
+    uniqueIndex("video_ai_jobs_active_video_type_idx")
+      .on(table.videoId, table.artifactType)
+      .where(sql`${table.status} IN ('queued', 'processing')`),
+    index("video_ai_jobs_status_created_idx").on(table.status, table.createdAt),
+    index("video_ai_jobs_video_created_idx").on(table.videoId, table.createdAt),
+    index("video_ai_jobs_requester_created_idx").on(table.requestedByUserId, table.createdAt),
+  ]
+);
+
+export type VideoAiJob = typeof videoAiJobs.$inferSelect;
+
 export const usersRelations = relations(users, ({ one, many }) => ({
   channel: one(channels, { fields: [users.id], references: [channels.userId] }),
   videos: many(videos),

@@ -74,6 +74,7 @@ function createSqliteConnection(sqlitePath: string): { client: Database.Database
   const client = new Database(sqlitePath);
   client.pragma("journal_mode = WAL");
   client.pragma("foreign_keys = ON");
+  client.pragma("busy_timeout = 5000");
   const db = drizzle(client, { schema });
   return { client, db };
 }
@@ -1041,6 +1042,8 @@ export async function deleteVideoAndCollectMedia(
       .where(eq(videos.publicId, publicId))
       .returning()
       .all();
+
+    tx.run(sql`DELETE FROM video_transcript_fts WHERE videoId = ${existing.id}`);
 
     const keysToDelete: string[] = [];
 

@@ -6,6 +6,8 @@ import { registerOAuthRoutes } from "./oauth";
 import { publicPlatformScript } from "./publicConfig";
 import { appRouter } from "../routers";
 import { initializeDatabase, pruneAbandonedMediaUploads } from "../db";
+import { recoverStaleProcessingAiJobs } from "../aiDb";
+import { startAiJobWorker, stopAiJobWorker } from "../aiJobWorker";
 import { registerMediaRoutes } from "../mediaRoutes";
 import { cleanupStaleTempUploads, ensureMediaDirectories } from "../mediaStorage";
 import { createContext } from "./context";
@@ -37,6 +39,7 @@ export async function createApp() {
     pruneExpiredSessions(),
     cleanupStaleTempUploads(),
     pruneAbandonedMediaUploads(),
+    recoverStaleProcessingAiJobs(),
   ]);
 
   const app = express();
@@ -89,7 +92,19 @@ async function startServer() {
     console.error("Server failed:", error.message);
     process.exit(1);
   });
-  server.listen(port, "0.0.0.0", () => console.log(`Server listening on port ${port}`));
+
+  const handleShutdown = () => {
+    void stopAiJobWorker().finally(() => {
+      server.close(() => process.exit(0));
+    });
+  };
+  process.once("SIGINT", handleShutdown);
+  process.once("SIGTERM", handleShutdown);
+
+  server.listen(port, "0.0.0.0", () => {
+    console.log(`Server listening on port ${port}`);
+    void startAiJobWorker();
+  });
 }
 
 const isEntrypoint =

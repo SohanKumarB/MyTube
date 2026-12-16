@@ -69,7 +69,19 @@ export type InvokeParams = {
   model?: string;
   thinking?: Record<string, unknown>;
   reasoning?: Record<string, unknown>;
+  signal?: AbortSignal;
+  maxRetries?: number;
+  skipErrorBodyRead?: boolean;
 };
+
+export class LLMHttpError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "LLMHttpError";
+    this.status = status;
+  }
+}
 
 export type ToolCall = {
   id: string;
@@ -298,18 +310,26 @@ const computeBackoffDelay = (
   return Math.min(Math.max(jittered, retryAfterMs ?? 0), RETRY_MAX_DELAY_MS);
 };
 
-// Retries non-2xx responses and network errors with exponential backoff, then
+const TRANSIENT_HTTP_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
+
+// Retries transient non-2xx responses and network errors with exponential backoff, then
 // returns the final Response so callers keep their existing error handling.
 const fetchWithBackoff = async (
   url: string,
-  init: FetchInit
+  init: FetchInit,
+  maxRetries: number = RETRY_MAX_RETRIES
 ): Promise<Response> => {
   let lastError: unknown;
+  const boundedMaxRetries = Math.max(0, maxRetries);
 
-  for (let attempt = 0; attempt <= RETRY_MAX_RETRIES; attempt++) {
+  for (let attempt = 0; attempt <= boundedMaxRetries; attempt++) {
     try {
       const response = await fetch(url, init);
-      if (response.ok || attempt === RETRY_MAX_RETRIES) {
+      if (
+        response.ok ||
+        attempt === boundedMaxRetries ||
+        !TRANSIENT_HTTP_STATUSES.has(response.status)
+      ) {
         return response;
       }
 
@@ -322,14 +342,17 @@ const fetchWithBackoff = async (
         // Body already settled; nothing to clean up.
       }
       console.warn(
-        `LLM request retry ${attempt + 1}/${RETRY_MAX_RETRIES} after status ${response.status}`
+        `LLM request retry ${attempt + 1}/${boundedMaxRetries} after status ${response.status}`
       );
       await sleep(computeBackoffDelay(attempt, retryAfterMs));
     } catch (error) {
       lastError = error;
-      if (attempt === RETRY_MAX_RETRIES) throw error;
+      const aborted =
+        init.signal?.aborted ||
+        (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError"));
+      if (aborted || attempt === boundedMaxRetries) throw error;
       console.warn(
-        `LLM request retry ${attempt + 1}/${RETRY_MAX_RETRIES} after network error`
+        `LLM request retry ${attempt + 1}/${boundedMaxRetries} after network error`
       );
       await sleep(computeBackoffDelay(attempt));
     }
@@ -402,18 +425,35 @@ export async function invokeLLM(params: InvokeParams): Promise<InvokeResult> {
     payload.response_format = normalizedResponseFormat;
   }
 
-  const response = await fetchWithBackoff(resolveApiUrl(), {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      authorization: `Bearer ${ENV.forgeApiKey}`,
+  const response = await fetchWithBackoff(
+    resolveApiUrl(),
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${ENV.forgeApiKey}`,
+      },
+      ...(params.signal ? { signal: params.signal } : {}),
+      body: JSON.stringify(payload),
     },
-    body: JSON.stringify(payload),
-  });
+    params.maxRetries
+  );
 
   if (!response.ok) {
+    if (params.skipErrorBodyRead) {
+      try {
+        await response.body?.cancel();
+      } catch {
+        // Ignore stream cancellation failures so original HTTP status error surfaces cleanly.
+      }
+      throw new LLMHttpError(
+        response.status,
+        `LLM invoke failed: ${response.status} ${response.statusText}`
+      );
+    }
     const errorText = await response.text();
-    throw new Error(
+    throw new LLMHttpError(
+      response.status,
       `LLM invoke failed: ${response.status} ${response.statusText} – ${errorText}`
     );
   }

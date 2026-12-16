@@ -1,7 +1,8 @@
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import {
   AI_CONSENT_PURPOSE,
   AI_DISCLOSURE_VERSION,
+  videoAiJobs,
   videoTranscriptSegments,
   videoTranscripts,
   videos,
@@ -9,7 +10,7 @@ import {
   type User,
   type Video,
 } from "../drizzle/schema";
-import { getDb } from "./db";
+import { getDb, type AppDatabase } from "./db";
 import {
   parseAndNormalizeTranscript,
   TranscriptValidationError,
@@ -17,6 +18,41 @@ import {
 } from "./transcriptParser";
 
 const SEGMENT_INSERT_BATCH_SIZE = 100; // 100 * 6 bind params stays well under SQLite variable limits
+
+type SqliteTx = Parameters<Parameters<AppDatabase["transaction"]>[0]>[0];
+
+function syncTranscriptFtsInTx(tx: SqliteTx, videoId: number, fullText: string | null): void {
+  tx.run(sql`DELETE FROM video_transcript_fts WHERE videoId = ${videoId}`);
+  if (fullText !== null && fullText.length > 0) {
+    tx.run(sql`INSERT INTO video_transcript_fts (videoId, fullText) VALUES (${videoId}, ${fullText})`);
+  }
+}
+
+function cancelActiveAiJobsInTx(
+  tx: SqliteTx,
+  videoId: number,
+  errorCode: string,
+  errorMessage: string,
+  now: Date
+): void {
+  tx.update(videoAiJobs)
+    .set({
+      status: "cancelled",
+      errorCode,
+      errorMessage,
+      leaseOwner: null,
+      lockedAt: null,
+      completedAt: now,
+      updatedAt: now,
+    })
+    .where(
+      and(
+        eq(videoAiJobs.videoId, videoId),
+        inArray(videoAiJobs.status, ["queued", "processing"])
+      )
+    )
+    .run();
+}
 
 export class TranscriptDbError extends Error {
   readonly code: "NOT_FOUND" | "FORBIDDEN" | "BAD_REQUEST" | "CONFLICT";
@@ -59,7 +95,7 @@ export interface ViewerTranscriptResponse {
   segments: TranscriptSegmentView[];
 }
 
-function assertReadableVideo(video: Video | undefined, viewer: User | null): Video {
+export function assertReadableVideo(video: Video | undefined, viewer: User | null): Video {
   if (!video) {
     throw new TranscriptDbError("NOT_FOUND", "Video not found.");
   }
@@ -255,6 +291,16 @@ export async function upsertCreatorTranscript(
         .returning()
         .all();
 
+      if (!desiredConsent) {
+        cancelActiveAiJobsInTx(
+          tx,
+          video.id,
+          "CONSENT_REVOKED",
+          "External AI consent was revoked.",
+          now
+        );
+      }
+
       return {
         unchanged: false,
         transcript: formatTranscriptView(video.publicId, updatedConsent ?? existing, true),
@@ -328,6 +374,17 @@ export async function upsertCreatorTranscript(
       }
     }
 
+    syncTranscriptFtsInTx(tx, video.id, parsed.fullText);
+    if (existing) {
+      cancelActiveAiJobsInTx(
+        tx,
+        video.id,
+        "TRANSCRIPT_CHANGED",
+        "Transcript was replaced before AI generation completed.",
+        now
+      );
+    }
+
     return {
       unchanged: false,
       transcript: formatTranscriptView(video.publicId, savedRow, true),
@@ -398,6 +455,16 @@ export async function updateTranscriptExternalAiConsent(
       .returning()
       .all();
 
+    if (!allowExternalAi) {
+      cancelActiveAiJobsInTx(
+        tx,
+        video.id,
+        "CONSENT_REVOKED",
+        "External AI consent was revoked.",
+        now
+      );
+    }
+
     return formatTranscriptView(video.publicId, updated ?? existing, true);
   });
 }
@@ -438,6 +505,8 @@ export async function deleteVideoTranscript(
     if (deleted.length === 0) {
       throw new TranscriptDbError("NOT_FOUND", "Transcript not found.");
     }
+
+    syncTranscriptFtsInTx(tx, video.id, null);
 
     return { deleted: true, publicId: video.publicId };
   });
