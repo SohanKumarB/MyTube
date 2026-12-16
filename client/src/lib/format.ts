@@ -19,3 +19,23 @@ export function formatFileSize(bytes: number | null | undefined): string {
   if (mb >= 1) return `${mb.toFixed(1)} MB`;
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
+
+export function formatWatchDuration(totalSeconds: number | null | undefined): string {
+  if (totalSeconds === null || totalSeconds === undefined || !Number.isFinite(totalSeconds)) {
+    return "—";
+  }
+  const clean = Math.max(0, Math.floor(totalSeconds));
+  const hours = Math.floor(clean / 3600);
+  const minutes = Math.floor((clean % 3600) / 60);
+  const seconds = clean % 60;
+  if (hours > 0) return `${hours}h ${minutes}m`;
+  if (minutes > 0) return `${minutes}m ${seconds}s`;
+  return `${seconds}s`;
+}
+
+export function formatRatioPercent(ratio: number | null | undefined): string {
+  if (ratio === null || ratio === undefined || !Number.isFinite(ratio)) {
+    return "—";
+  }
+  return `${(ratio * 100).toFixed(1)}%`;
+}

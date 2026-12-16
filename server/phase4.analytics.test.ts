@@ -14,7 +14,15 @@ import {
   videos,
 } from "../drizzle/schema";
 import { PlaybackTelemetryController } from "../client/src/lib/playbackHeartbeat";
-import { addUtcDays, getCreatorOverview } from "./analyticsDb";
+import {
+  addUtcDays,
+  compareVideos,
+  computeAvgTrackedWatchSeconds,
+  computeSafeRatio,
+  getCreatorOverview,
+  getVideoPerformance,
+  MAX_ALL_TIME_DAYS,
+} from "./analyticsDb";
 import { createApp } from "./_core/index";
 import { clearRateLimits } from "./_core/rateLimit";
 import { closeDb, getDb, incrementVideoViews, toUtcDayKey } from "./db";
@@ -795,5 +803,495 @@ describe("Phase 4 Stage C1: Creator Analytics & Watch-Time Telemetry", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("enforces video analytics ownership, handles private/blocked/processing owner views, and avoids metadata leakage", async () => {
+    const unauthPerf = await trpcCall(baseUrl, "analytics.getVideoPerformance", {
+      method: "GET",
+      input: { publicId: "any-vid" },
+    });
+    expect(unauthPerf.status).toBe(401);
+
+    const unauthCompare = await trpcCall(baseUrl, "analytics.compareVideos", {
+      method: "GET",
+      input: { publicIds: ["any-vid"] },
+    });
+    expect(unauthCompare.status).toBe(401);
+
+    const alice = await registerUser(baseUrl, {
+      name: "Alice C2",
+      email: "alice-c2-auth@example.com",
+      handle: "alice-c2-auth",
+    });
+    const bob = await registerUser(baseUrl, {
+      name: "Bob C2",
+      email: "bob-c2-auth@example.com",
+      handle: "bob-c2-auth",
+    });
+
+    const alicePublic = await uploadAndCreateVideo(baseUrl, alice.cookie, {
+      title: "Alice Secret-Free Public",
+      visibility: "public",
+    });
+    const alicePrivate = await uploadAndCreateVideo(baseUrl, alice.cookie, {
+      title: "Alice Ultra Confidential Private Title",
+      visibility: "private",
+    });
+    const bobPublic = await uploadAndCreateVideo(baseUrl, bob.cookie, {
+      title: "Bob Secret Title XYZ",
+      visibility: "public",
+    });
+
+    const db = await getDb();
+    await db.insert(videos).values([
+      {
+        publicId: "alice-blocked-c2",
+        userId: alice.userId,
+        title: "Alice Blocked Video",
+        videoUrl: "/api/media/video/alice-blocked-c2",
+        visibility: "public",
+        status: "blocked",
+        durationSeconds: 90,
+      },
+      {
+        publicId: "alice-proc-c2",
+        userId: alice.userId,
+        title: "Alice Processing Video",
+        videoUrl: "/api/media/video/alice-proc-c2",
+        visibility: "public",
+        status: "processing",
+        durationSeconds: 90,
+      },
+    ]);
+
+    // Missing video returns 404
+    const missing = await trpcCall(baseUrl, "analytics.getVideoPerformance", {
+      method: "GET",
+      cookie: alice.cookie,
+      input: { publicId: "nonexistent-c2" },
+    });
+    expect(missing.status).toBe(404);
+
+    // Bob cannot view Alice's public, private, blocked, or processing video analytics, and no title leaks
+    for (const targetId of [alicePublic, alicePrivate, "alice-blocked-c2", "alice-proc-c2"]) {
+      const res = await trpcCall(baseUrl, "analytics.getVideoPerformance", {
+        method: "GET",
+        cookie: bob.cookie,
+        input: { publicId: targetId },
+      });
+      expect(res.status).toBe(403);
+      expect(JSON.stringify(res.body)).not.toContain("Alice");
+    }
+
+    // Cross-owner comparison rejects entire batch without returning partial results or foreign title
+    const crossCompare = await trpcCall(baseUrl, "analytics.compareVideos", {
+      method: "GET",
+      cookie: alice.cookie,
+      input: { publicIds: [alicePublic, bobPublic] },
+    });
+    expect(crossCompare.status).toBe(403);
+    expect(JSON.stringify(crossCompare.body)).not.toContain("Bob Secret Title XYZ");
+    expect(JSON.stringify(crossCompare.body)).not.toContain("Alice Secret-Free Public");
+
+    // Alice CAN inspect her own private, blocked, and processing videos
+    for (const ownId of [alicePrivate, "alice-blocked-c2", "alice-proc-c2"]) {
+      const ownRes = await trpcCall(baseUrl, "analytics.getVideoPerformance", {
+        method: "GET",
+        cookie: alice.cookie,
+        input: { publicId: ownId },
+      });
+      expect(ownRes.status).toBe(200);
+      expect(ownRes.body.result.data.json.video.publicId).toBe(ownId);
+    }
+  });
+
+  it("computes exact legacy vs tracked averages, safe ratios, top-level/reply split, and zero-view nulls", async () => {
+    expect(computeSafeRatio(10, 200)).toBe(0.05);
+    expect(computeSafeRatio(5, 0)).toBeNull();
+    expect(computeSafeRatio(0, 0)).toBeNull();
+    expect(computeSafeRatio(Number.NaN, 10)).toBeNull();
+    expect(computeAvgTrackedWatchSeconds(120, 4)).toBe(30);
+    expect(computeAvgTrackedWatchSeconds(120, 0)).toBeNull();
+    // Replays can yield average tracked watch time exceeding video duration
+    expect(computeAvgTrackedWatchSeconds(400, 2)).toBe(200);
+
+    const creator = await registerUser(baseUrl, {
+      name: "Metrics Creator",
+      email: "metrics-c2@example.com",
+      handle: "metrics-c2",
+    });
+    const fans = await Promise.all(
+      Array.from({ length: 10 }, (_, idx) =>
+        registerUser(baseUrl, {
+          name: `Fan ${idx + 1}`,
+          email: `fan-c2-${idx + 1}@example.com`,
+          handle: `fan-c2-${idx + 1}`,
+        })
+      )
+    );
+
+    const legacyVid = await uploadAndCreateVideo(baseUrl, creator.cookie, {
+      title: "Legacy Metrics Video",
+      durationSeconds: 60,
+    });
+    const zeroVid = await uploadAndCreateVideo(baseUrl, creator.cookie, {
+      title: "Zero Activity Video",
+      durationSeconds: 120,
+    });
+
+    const db = await getDb();
+    const [legacyRow] = await db
+      .select()
+      .from(videos)
+      .where(eq(videos.publicId, legacyVid))
+      .limit(1);
+
+    const anchorNow = new Date("2025-10-20T12:00:00.000Z");
+    const todayKey = toUtcDayKey(anchorNow); // 2025-10-20
+    const twoDaysAgoKey = addUtcDays(todayKey, -2); // 2025-10-18
+    const fortyDaysAgoKey = addUtcDays(todayKey, -40); // 2025-09-10 (outside 30d, inside 90d)
+
+    // 200 lifetime views (196 legacy + 4 tracked post-C1)
+    await db
+      .update(videos)
+      .set({ viewsCount: 200, createdAt: new Date(`${fortyDaysAgoKey}T08:00:00.000Z`) })
+      .where(eq(videos.id, legacyRow!.id));
+
+    await db.insert(videoDailyMetrics).values([
+      {
+        videoId: legacyRow!.id,
+        dayKey: addUtcDays(todayKey, -10),
+        viewsCount: 2,
+        watchSeconds: 50,
+        updatedAt: anchorNow,
+      },
+      {
+        videoId: legacyRow!.id,
+        dayKey: todayKey,
+        viewsCount: 2,
+        watchSeconds: 70,
+        updatedAt: anchorNow,
+      },
+    ]);
+
+    const oldDate = new Date(`${fortyDaysAgoKey}T12:00:00.000Z`);
+    const recentDate = new Date(`${twoDaysAgoKey}T12:00:00.000Z`);
+
+    // 10 lifetime likes: 8 outside 30d, 2 inside 30d
+    await db.insert(videoLikes).values(
+      fans.map((f, idx) => ({
+        userId: f.userId,
+        videoId: legacyRow!.id,
+        value: 1,
+        createdAt: idx < 8 ? oldDate : recentDate,
+      }))
+    );
+
+    // 5 lifetime comments (3 top-level, 2 replies): 1 old + 4 in 30d
+    const [topOld] = await db
+      .insert(comments)
+      .values({
+        videoId: legacyRow!.id,
+        userId: fans[0]!.userId,
+        body: "Old top-level",
+        createdAt: oldDate,
+        updatedAt: oldDate,
+      })
+      .returning();
+    const [topRecent1] = await db
+      .insert(comments)
+      .values({
+        videoId: legacyRow!.id,
+        userId: fans[1]!.userId,
+        body: "Recent top-level 1",
+        createdAt: recentDate,
+        updatedAt: recentDate,
+      })
+      .returning();
+    await db.insert(comments).values([
+      {
+        videoId: legacyRow!.id,
+        userId: fans[2]!.userId,
+        body: "Recent top-level 2",
+        createdAt: recentDate,
+        updatedAt: recentDate,
+      },
+      {
+        videoId: legacyRow!.id,
+        userId: fans[3]!.userId,
+        parentId: topOld!.id,
+        body: "Recent reply 1",
+        createdAt: recentDate,
+        updatedAt: recentDate,
+      },
+      {
+        videoId: legacyRow!.id,
+        userId: fans[4]!.userId,
+        parentId: topRecent1!.id,
+        body: "Recent reply 2",
+        createdAt: recentDate,
+        updatedAt: recentDate,
+      },
+    ]);
+
+    const perf30 = await getVideoPerformance(
+      creator.userId,
+      legacyVid,
+      { range: "30d", granularity: "day" },
+      anchorNow
+    );
+
+    expect(perf30.lifetime).toEqual({
+      views: 200,
+      likes: 10,
+      comments: 5,
+      topLevelComments: 3,
+      replyComments: 2,
+      trackedViews: 4,
+      trackedWatchSeconds: 120,
+      avgWatchSecondsPerTrackedView: 30, // 120 / 4, NEVER 120 / 200
+      likeToViewRatio: 0.05, // 10 / 200
+      commentToViewRatio: 0.025, // 5 / 200
+    });
+    expect(perf30.inRange).toEqual({
+      views: 4,
+      watchSeconds: 120,
+      likes: 2,
+      comments: 4,
+      avgWatchSecondsPerTrackedView: 30,
+      likeToViewRatio: 0.5, // 2 / 4 tracked views
+      commentToViewRatio: 1, // 4 / 4 tracked views
+    });
+    expect(perf30.series).toHaveLength(30);
+
+    // Zero-view video returns null ratios/averages without NaN or Infinity
+    const zeroPerf = await getVideoPerformance(
+      creator.userId,
+      zeroVid,
+      { range: "7d", granularity: "day" },
+      anchorNow
+    );
+    expect(zeroPerf.trackingStartDayKey).toBeNull();
+    expect(zeroPerf.lifetime.avgWatchSecondsPerTrackedView).toBeNull();
+    expect(zeroPerf.lifetime.likeToViewRatio).toBeNull();
+    expect(zeroPerf.lifetime.commentToViewRatio).toBeNull();
+    expect(zeroPerf.inRange.avgWatchSecondsPerTrackedView).toBeNull();
+    expect(zeroPerf.inRange.likeToViewRatio).toBeNull();
+    expect(zeroPerf.inRange.commentToViewRatio).toBeNull();
+    expect(zeroPerf.series).toHaveLength(7);
+  });
+
+  it("supports range boundaries, UTC midnight grouping, 730-day all-time cap, video comparisons, and invalid input checks", async () => {
+    const creator = await registerUser(baseUrl, {
+      name: "Compare Creator",
+      email: "compare-c2@example.com",
+      handle: "compare-c2",
+    });
+
+    const vidIds: string[] = [];
+    for (let i = 1; i <= 6; i += 1) {
+      vidIds.push(
+        await uploadAndCreateVideo(baseUrl, creator.cookie, {
+          title: `Compare Video ${i}`,
+          durationSeconds: 120,
+        })
+      );
+    }
+
+    // Invalid inputs on compareVideos
+    const emptyIdsRes = await trpcCall(baseUrl, "analytics.compareVideos", {
+      method: "GET",
+      cookie: creator.cookie,
+      input: { publicIds: [] },
+    });
+    expect(emptyIdsRes.status).toBe(400);
+
+    const tooManyIdsRes = await trpcCall(baseUrl, "analytics.compareVideos", {
+      method: "GET",
+      cookie: creator.cookie,
+      input: { publicIds: vidIds }, // 6 items > max 5
+    });
+    expect(tooManyIdsRes.status).toBe(400);
+
+    const badRangeRes = await trpcCall(baseUrl, "analytics.getVideoPerformance", {
+      method: "GET",
+      cookie: creator.cookie,
+      input: { publicId: vidIds[0], range: "365d" },
+    });
+    expect(badRangeRes.status).toBe(400);
+
+    const db = await getDb();
+    const rows = await db
+      .select()
+      .from(videos)
+      .where(eq(videos.userId, creator.userId));
+    const idMap = new Map(rows.map((r) => [r.publicId, r.id]));
+
+    const anchorNow = new Date("2025-12-15T12:00:00.000Z");
+    const todayKey = toUtcDayKey(anchorNow); // 2025-12-15
+    const yesterdayKey = addUtcDays(todayKey, -1); // 2025-12-14
+
+    // UTC midnight split on video 1 via likes & daily metrics
+    await db.insert(videoDailyMetrics).values([
+      {
+        videoId: idMap.get(vidIds[0]!)!,
+        dayKey: yesterdayKey,
+        viewsCount: 3,
+        watchSeconds: 90,
+        updatedAt: anchorNow,
+      },
+      {
+        videoId: idMap.get(vidIds[0]!)!,
+        dayKey: todayKey,
+        viewsCount: 5,
+        watchSeconds: 150,
+        updatedAt: anchorNow,
+      },
+      {
+        videoId: idMap.get(vidIds[1]!)!,
+        dayKey: todayKey,
+        viewsCount: 2,
+        watchSeconds: 60,
+        updatedAt: anchorNow,
+      },
+    ]);
+
+    await db.insert(videoLikes).values([
+      {
+        userId: creator.userId,
+        videoId: idMap.get(vidIds[0]!)!,
+        value: 1,
+        createdAt: new Date("2025-12-14T23:59:59.000Z"),
+      },
+      {
+        userId: creator.userId,
+        videoId: idMap.get(vidIds[1]!)!,
+        value: 1,
+        createdAt: new Date("2025-12-15T00:00:00.000Z"),
+      },
+    ]);
+
+    // Compare 5 videos including duplicate publicId & empty video (vidIds[4] has 0 activity)
+    const fiveCompare = await compareVideos(
+      creator.userId,
+      [vidIds[0]!, vidIds[0]!, vidIds[1]!, vidIds[2]!, vidIds[4]!],
+      { range: "7d", granularity: "day" },
+      anchorNow
+    );
+    expect(fiveCompare.videos).toHaveLength(4); // deduplicated cleanly
+    expect(fiveCompare.series).toHaveLength(7);
+
+    const ptYesterday = fiveCompare.series.find((p) => p.bucketKey === yesterdayKey);
+    const ptToday = fiveCompare.series.find((p) => p.bucketKey === todayKey);
+    expect(ptYesterday?.byVideo[vidIds[0]!]).toEqual({
+      views: 3,
+      watchSeconds: 90,
+      likes: 1,
+      comments: 0,
+    });
+    expect(ptToday?.byVideo[vidIds[0]!]).toEqual({
+      views: 5,
+      watchSeconds: 150,
+      likes: 0,
+      comments: 0,
+    });
+    expect(ptToday?.byVideo[vidIds[1]!]).toEqual({
+      views: 2,
+      watchSeconds: 60,
+      likes: 1,
+      comments: 0,
+    });
+    // Empty video aligns on identical zero-filled buckets
+    expect(ptToday?.byVideo[vidIds[4]!]).toEqual({
+      views: 0,
+      watchSeconds: 0,
+      likes: 0,
+      comments: 0,
+    });
+
+    // Weekly granularity across 90d
+    const weekly90 = await compareVideos(
+      creator.userId,
+      vidIds.slice(0, 5),
+      { range: "90d", granularity: "week" },
+      anchorNow
+    );
+    expect(weekly90.videos).toHaveLength(5);
+    expect(weekly90.series.length).toBeGreaterThanOrEqual(13);
+
+    // 730-day cap when video createdAt is 4 years old under range="all"
+    const veryOldDate = new Date("2021-01-01T00:00:00.000Z");
+    await db
+      .update(videos)
+      .set({ createdAt: veryOldDate })
+      .where(eq(videos.id, idMap.get(vidIds[0]!)!));
+
+    const allPerf = await getVideoPerformance(
+      creator.userId,
+      vidIds[0]!,
+      { range: "all", granularity: "day" },
+      anchorNow
+    );
+    expect(allPerf.startDayKey).toBe(addUtcDays(todayKey, -MAX_ALL_TIME_DAYS));
+    expect(allPerf.series).toHaveLength(MAX_ALL_TIME_DAYS + 1);
+
+    const allCompare = await compareVideos(
+      creator.userId,
+      [vidIds[0]!, vidIds[1]!],
+      { range: "all", granularity: "day" },
+      anchorNow
+    );
+    expect(allCompare.startDayKey).toBe(addUtcDays(todayKey, -MAX_ALL_TIME_DAYS));
+    expect(allCompare.series).toHaveLength(MAX_ALL_TIME_DAYS + 1);
+  });
+
+  it("enforces per-user rate limiting on analytics.compareVideos with independent user buckets", async () => {
+    const userA = await registerUser(baseUrl, {
+      name: "Rate Limit A",
+      email: "ratelimit-c2-a@example.com",
+      handle: "ratelimit-c2-a",
+    });
+    const userB = await registerUser(baseUrl, {
+      name: "Rate Limit B",
+      email: "ratelimit-c2-b@example.com",
+      handle: "ratelimit-c2-b",
+    });
+
+    const vidA = await uploadAndCreateVideo(baseUrl, userA.cookie, {
+      title: "Rate Video A",
+      durationSeconds: 45,
+    });
+    const vidB = await uploadAndCreateVideo(baseUrl, userB.cookie, {
+      title: "Rate Video B",
+      durationSeconds: 45,
+    });
+
+    // 60 permitted requests within the 60-second window for userA
+    for (let i = 0; i < 60; i += 1) {
+      const res = await trpcCall(baseUrl, "analytics.compareVideos", {
+        method: "GET",
+        cookie: userA.cookie,
+        input: { publicIds: [vidA] },
+      });
+      expect(res.status).toBe(200);
+    }
+
+    // 61st request for userA is rejected with TOO_MANY_REQUESTS (HTTP 429)
+    const throttled = await trpcCall(baseUrl, "analytics.compareVideos", {
+      method: "GET",
+      cookie: userA.cookie,
+      input: { publicIds: [vidA] },
+    });
+    expect(throttled.status).toBe(429);
+    expect(throttled.body?.error?.json?.data?.code).toBe("TOO_MANY_REQUESTS");
+
+    // userB on the same host/IP has an independent per-user bucket and still succeeds
+    const userBRes = await trpcCall(baseUrl, "analytics.compareVideos", {
+      method: "GET",
+      cookie: userB.cookie,
+      input: { publicIds: [vidB] },
+    });
+    expect(userBRes.status).toBe(200);
+    expect(userBRes.body.result.data.json.videos).toHaveLength(1);
   });
 });

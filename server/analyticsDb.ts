@@ -7,9 +7,116 @@ import {
   videos,
 } from "../drizzle/schema";
 import { getDb, toUtcDayKey } from "./db";
+import { SocialError } from "./socialDb";
+
+export const MAX_ALL_TIME_DAYS = 730;
+export const MAX_COMPARE_VIDEOS = 5;
 
 export type AnalyticsRange = "7d" | "30d" | "90d" | "all";
 export type AnalyticsGranularity = "day" | "week";
+
+export interface VideoAnalyticsSummaryMeta {
+  publicId: string;
+  title: string;
+  thumbnailUrl: string | null;
+  visibility: "public" | "unlisted" | "private";
+  status: "processing" | "ready" | "blocked";
+  durationSeconds: number;
+  createdAt: Date;
+}
+
+export interface VideoPerformanceTrendPoint {
+  bucketKey: string;
+  label: string;
+  views: number;
+  watchSeconds: number;
+  likes: number;
+  comments: number;
+}
+
+export interface VideoPerformanceAnalytics {
+  video: VideoAnalyticsSummaryMeta;
+  range: AnalyticsRange;
+  granularity: AnalyticsGranularity;
+  startDayKey: string;
+  endDayKey: string;
+  trackingStartDayKey: string | null;
+  lifetime: {
+    views: number;
+    likes: number;
+    comments: number;
+    topLevelComments: number;
+    replyComments: number;
+    trackedViews: number;
+    trackedWatchSeconds: number;
+    avgWatchSecondsPerTrackedView: number | null;
+    likeToViewRatio: number | null;
+    commentToViewRatio: number | null;
+  };
+  inRange: {
+    views: number;
+    watchSeconds: number;
+    likes: number;
+    comments: number;
+    avgWatchSecondsPerTrackedView: number | null;
+    likeToViewRatio: number | null;
+    commentToViewRatio: number | null;
+  };
+  series: VideoPerformanceTrendPoint[];
+}
+
+export interface VideoComparisonEntry {
+  video: VideoAnalyticsSummaryMeta;
+  trackingStartDayKey: string | null;
+  lifetime: VideoPerformanceAnalytics["lifetime"];
+  inRange: VideoPerformanceAnalytics["inRange"];
+}
+
+export interface VideoComparisonTrendPoint {
+  bucketKey: string;
+  label: string;
+  byVideo: Record<
+    string,
+    {
+      views: number;
+      watchSeconds: number;
+      likes: number;
+      comments: number;
+    }
+  >;
+}
+
+export interface VideoComparisonAnalytics {
+  range: AnalyticsRange;
+  granularity: AnalyticsGranularity;
+  startDayKey: string;
+  endDayKey: string;
+  videos: VideoComparisonEntry[];
+  series: VideoComparisonTrendPoint[];
+}
+
+export function computeSafeRatio(numerator: number, denominator: number): number | null {
+  if (!Number.isFinite(numerator) || !Number.isFinite(denominator) || denominator <= 0) {
+    return null;
+  }
+  const value = numerator / denominator;
+  return Number.isFinite(value) ? value : null;
+}
+
+export function computeAvgTrackedWatchSeconds(
+  trackedWatchSeconds: number,
+  trackedViews: number
+): number | null {
+  if (
+    !Number.isFinite(trackedWatchSeconds) ||
+    !Number.isFinite(trackedViews) ||
+    trackedViews <= 0
+  ) {
+    return null;
+  }
+  const avg = Math.round(trackedWatchSeconds / trackedViews);
+  return Number.isFinite(avg) ? avg : null;
+}
 
 export interface AnalyticsTrendPoint {
   bucketKey: string;
@@ -126,6 +233,38 @@ function formatBucketLabel(bucketKey: string, granularity: AnalyticsGranularity)
   const [, m, d] = bucketKey.split("-").map(Number);
   const monthName = MONTH_SHORT[(m ?? 1) - 1] ?? "Jan";
   return granularity === "week" ? `Wk ${monthName} ${d}` : `${monthName} ${d}`;
+}
+
+function resolveRangeWindow(
+  range: AnalyticsRange,
+  endDayKey: string,
+  allTimeCandidateDayKeys: string[]
+): { startDayKey: string; rangeStartDate: Date; rangeEndExclusiveDate: Date } {
+  let startDayKey = endDayKey;
+  if (range === "7d") {
+    startDayKey = addUtcDays(endDayKey, -6);
+  } else if (range === "30d") {
+    startDayKey = addUtcDays(endDayKey, -29);
+  } else if (range === "90d") {
+    startDayKey = addUtcDays(endDayKey, -89);
+  } else if (allTimeCandidateDayKeys.length > 0) {
+    const sorted = [...allTimeCandidateDayKeys].sort();
+    startDayKey = sorted[0]!;
+    const maxSpanFloor = addUtcDays(endDayKey, -MAX_ALL_TIME_DAYS);
+    if (startDayKey < maxSpanFloor) {
+      startDayKey = maxSpanFloor;
+    }
+  }
+
+  if (startDayKey > endDayKey) {
+    startDayKey = endDayKey;
+  }
+
+  return {
+    startDayKey,
+    rangeStartDate: new Date(`${startDayKey}T00:00:00.000Z`),
+    rangeEndExclusiveDate: new Date(`${addUtcDays(endDayKey, 1)}T00:00:00.000Z`),
+  };
 }
 
 export async function getCreatorOverview(
@@ -437,5 +576,502 @@ export async function getCreatorOverview(
     },
     series: Array.from(bucketMap.values()),
     topVideos,
+  };
+}
+
+export async function getVideoPerformance(
+  userId: number,
+  publicId: string,
+  options: { range?: AnalyticsRange; granularity?: AnalyticsGranularity } = {},
+  now: Date = new Date()
+): Promise<VideoPerformanceAnalytics> {
+  const range: AnalyticsRange = options.range ?? "30d";
+  const granularity: AnalyticsGranularity = options.granularity ?? "day";
+  const endDayKey = toUtcDayKey(now);
+
+  const db = await getDb();
+  const [video] = await db
+    .select({
+      id: videos.id,
+      publicId: videos.publicId,
+      userId: videos.userId,
+      title: videos.title,
+      thumbnailUrl: videos.thumbnailUrl,
+      visibility: videos.visibility,
+      status: videos.status,
+      durationSeconds: videos.durationSeconds,
+      viewsCount: videos.viewsCount,
+      createdAt: videos.createdAt,
+    })
+    .from(videos)
+    .where(eq(videos.publicId, publicId))
+    .limit(1);
+
+  if (!video) {
+    throw new SocialError("NOT_FOUND", "Video not found.");
+  }
+  if (video.userId !== userId) {
+    throw new SocialError("FORBIDDEN", "You do not have permission to view video analytics.");
+  }
+
+  const [likeTotalRow, commentTotalRow, metricTotalRow] = await Promise.all([
+    db
+      .select({
+        count: sql<number>`COUNT(*)`.mapWith(Number),
+        minAt: sql<number | null>`MIN(${videoLikes.createdAt})`,
+      })
+      .from(videoLikes)
+      .where(and(eq(videoLikes.videoId, video.id), eq(videoLikes.value, 1)))
+      .then((rows) => rows[0]),
+    db
+      .select({
+        total: sql<number>`COUNT(*)`.mapWith(Number),
+        topLevel: sql<number>`COALESCE(SUM(CASE WHEN ${comments.parentId} IS NULL THEN 1 ELSE 0 END), 0)`.mapWith(
+          Number
+        ),
+        replies: sql<number>`COALESCE(SUM(CASE WHEN ${comments.parentId} IS NOT NULL THEN 1 ELSE 0 END), 0)`.mapWith(
+          Number
+        ),
+        minAt: sql<number | null>`MIN(${comments.createdAt})`,
+      })
+      .from(comments)
+      .where(eq(comments.videoId, video.id))
+      .then((rows) => rows[0]),
+    db
+      .select({
+        viewsSum: sql<number>`COALESCE(SUM(${videoDailyMetrics.viewsCount}), 0)`.mapWith(Number),
+        watchSum: sql<number>`COALESCE(SUM(${videoDailyMetrics.watchSeconds}), 0)`.mapWith(Number),
+        minDay: sql<string | null>`MIN(${videoDailyMetrics.dayKey})`,
+      })
+      .from(videoDailyMetrics)
+      .where(eq(videoDailyMetrics.videoId, video.id))
+      .then((rows) => rows[0]),
+  ]);
+
+  const lifetimeLikes = likeTotalRow?.count ?? 0;
+  const lifetimeComments = commentTotalRow?.total ?? 0;
+  const topLevelComments = commentTotalRow?.topLevel ?? 0;
+  const replyComments = commentTotalRow?.replies ?? 0;
+  const lifetimeTrackedViews = metricTotalRow?.viewsSum ?? 0;
+  const lifetimeTrackedWatchSeconds = metricTotalRow?.watchSum ?? 0;
+  const trackingStartDayKey = metricTotalRow?.minDay ?? null;
+
+  const candidates: string[] = [toUtcDayKey(video.createdAt)];
+  if (trackingStartDayKey) candidates.push(trackingStartDayKey);
+  if (likeTotalRow?.minAt) candidates.push(toUtcDayKey(new Date(likeTotalRow.minAt)));
+  if (commentTotalRow?.minAt) candidates.push(toUtcDayKey(new Date(commentTotalRow.minAt)));
+
+  const { startDayKey, rangeStartDate, rangeEndExclusiveDate } = resolveRangeWindow(
+    range,
+    endDayKey,
+    candidates
+  );
+
+  const bucketKeys = enumerateBucketKeys(startDayKey, endDayKey, granularity);
+  const bucketMap = new Map<string, VideoPerformanceTrendPoint>();
+  for (const key of bucketKeys) {
+    bucketMap.set(key, {
+      bucketKey: key,
+      label: formatBucketLabel(key, granularity),
+      views: 0,
+      watchSeconds: 0,
+      likes: 0,
+      comments: 0,
+    });
+  }
+
+  const resolveBucketKey = (dayKey: string): string =>
+    granularity === "week" ? toUtcWeekKey(dayKey) : dayKey;
+
+  const [metricRows, likeRows, commentRows] = await Promise.all([
+    db
+      .select({
+        dayKey: videoDailyMetrics.dayKey,
+        viewsCount: videoDailyMetrics.viewsCount,
+        watchSeconds: videoDailyMetrics.watchSeconds,
+      })
+      .from(videoDailyMetrics)
+      .where(
+        and(
+          eq(videoDailyMetrics.videoId, video.id),
+          gte(videoDailyMetrics.dayKey, startDayKey),
+          lte(videoDailyMetrics.dayKey, endDayKey)
+        )
+      ),
+    db
+      .select({ createdAt: videoLikes.createdAt })
+      .from(videoLikes)
+      .where(
+        and(
+          eq(videoLikes.videoId, video.id),
+          eq(videoLikes.value, 1),
+          gte(videoLikes.createdAt, rangeStartDate),
+          lt(videoLikes.createdAt, rangeEndExclusiveDate)
+        )
+      ),
+    db
+      .select({ createdAt: comments.createdAt })
+      .from(comments)
+      .where(
+        and(
+          eq(comments.videoId, video.id),
+          gte(comments.createdAt, rangeStartDate),
+          lt(comments.createdAt, rangeEndExclusiveDate)
+        )
+      ),
+  ]);
+
+  let inRangeViews = 0;
+  let inRangeWatchSeconds = 0;
+  for (const row of metricRows) {
+    inRangeViews += row.viewsCount;
+    inRangeWatchSeconds += row.watchSeconds;
+    const pt = bucketMap.get(resolveBucketKey(row.dayKey));
+    if (pt) {
+      pt.views += row.viewsCount;
+      pt.watchSeconds += row.watchSeconds;
+    }
+  }
+
+  let inRangeLikes = 0;
+  for (const row of likeRows) {
+    inRangeLikes += 1;
+    const pt = bucketMap.get(resolveBucketKey(toUtcDayKey(row.createdAt)));
+    if (pt) pt.likes += 1;
+  }
+
+  let inRangeComments = 0;
+  for (const row of commentRows) {
+    inRangeComments += 1;
+    const pt = bucketMap.get(resolveBucketKey(toUtcDayKey(row.createdAt)));
+    if (pt) pt.comments += 1;
+  }
+
+  return {
+    video: {
+      publicId: video.publicId,
+      title: video.title,
+      thumbnailUrl: video.thumbnailUrl,
+      visibility: video.visibility,
+      status: video.status,
+      durationSeconds: video.durationSeconds,
+      createdAt: video.createdAt,
+    },
+    range,
+    granularity,
+    startDayKey,
+    endDayKey,
+    trackingStartDayKey,
+    lifetime: {
+      views: video.viewsCount,
+      likes: lifetimeLikes,
+      comments: lifetimeComments,
+      topLevelComments,
+      replyComments,
+      trackedViews: lifetimeTrackedViews,
+      trackedWatchSeconds: lifetimeTrackedWatchSeconds,
+      avgWatchSecondsPerTrackedView: computeAvgTrackedWatchSeconds(
+        lifetimeTrackedWatchSeconds,
+        lifetimeTrackedViews
+      ),
+      likeToViewRatio: computeSafeRatio(lifetimeLikes, video.viewsCount),
+      commentToViewRatio: computeSafeRatio(lifetimeComments, video.viewsCount),
+    },
+    inRange: {
+      views: inRangeViews,
+      watchSeconds: inRangeWatchSeconds,
+      likes: inRangeLikes,
+      comments: inRangeComments,
+      avgWatchSecondsPerTrackedView: computeAvgTrackedWatchSeconds(
+        inRangeWatchSeconds,
+        inRangeViews
+      ),
+      likeToViewRatio: computeSafeRatio(inRangeLikes, inRangeViews),
+      commentToViewRatio: computeSafeRatio(inRangeComments, inRangeViews),
+    },
+    series: Array.from(bucketMap.values()),
+  };
+}
+
+export async function compareVideos(
+  userId: number,
+  publicIds: string[],
+  options: { range?: AnalyticsRange; granularity?: AnalyticsGranularity } = {},
+  now: Date = new Date()
+): Promise<VideoComparisonAnalytics> {
+  const uniquePublicIds = Array.from(
+    new Set(publicIds.map((id) => id.trim()).filter((id) => id.length > 0))
+  ).slice(0, MAX_COMPARE_VIDEOS);
+
+  if (uniquePublicIds.length === 0) {
+    throw new SocialError("BAD_REQUEST", "Select at least one video to compare.");
+  }
+
+  const range: AnalyticsRange = options.range ?? "30d";
+  const granularity: AnalyticsGranularity = options.granularity ?? "day";
+  const endDayKey = toUtcDayKey(now);
+
+  const db = await getDb();
+  const foundRows = await db
+    .select({
+      id: videos.id,
+      publicId: videos.publicId,
+      userId: videos.userId,
+      title: videos.title,
+      thumbnailUrl: videos.thumbnailUrl,
+      visibility: videos.visibility,
+      status: videos.status,
+      durationSeconds: videos.durationSeconds,
+      viewsCount: videos.viewsCount,
+      createdAt: videos.createdAt,
+    })
+    .from(videos)
+    .where(inArray(videos.publicId, uniquePublicIds));
+
+  // Enforce ownership before missing checks or reject cleanly without leaking foreign video metadata.
+  if (foundRows.some((row) => row.userId !== userId)) {
+    throw new SocialError(
+      "FORBIDDEN",
+      "You do not have permission to view analytics for one or more requested videos."
+    );
+  }
+
+  if (foundRows.length !== uniquePublicIds.length) {
+    throw new SocialError("NOT_FOUND", "One or more requested videos were not found.");
+  }
+
+  const rowByPublicId = new Map(foundRows.map((row) => [row.publicId, row]));
+  const orderedVideos = uniquePublicIds.map((pid) => rowByPublicId.get(pid)!);
+  const videoIds = orderedVideos.map((v) => v.id);
+  const publicIdByVideoId = new Map(orderedVideos.map((v) => [v.id, v.publicId]));
+
+  // Batched lifetime aggregates across all selected videos
+  const [likeGroups, commentGroups, metricGroups] = await Promise.all([
+    db
+      .select({
+        videoId: videoLikes.videoId,
+        count: sql<number>`COUNT(*)`.mapWith(Number),
+        minAt: sql<number | null>`MIN(${videoLikes.createdAt})`,
+      })
+      .from(videoLikes)
+      .where(and(inArray(videoLikes.videoId, videoIds), eq(videoLikes.value, 1)))
+      .groupBy(videoLikes.videoId),
+    db
+      .select({
+        videoId: comments.videoId,
+        total: sql<number>`COUNT(*)`.mapWith(Number),
+        topLevel: sql<number>`COALESCE(SUM(CASE WHEN ${comments.parentId} IS NULL THEN 1 ELSE 0 END), 0)`.mapWith(
+          Number
+        ),
+        replies: sql<number>`COALESCE(SUM(CASE WHEN ${comments.parentId} IS NOT NULL THEN 1 ELSE 0 END), 0)`.mapWith(
+          Number
+        ),
+        minAt: sql<number | null>`MIN(${comments.createdAt})`,
+      })
+      .from(comments)
+      .where(inArray(comments.videoId, videoIds))
+      .groupBy(comments.videoId),
+    db
+      .select({
+        videoId: videoDailyMetrics.videoId,
+        viewsSum: sql<number>`COALESCE(SUM(${videoDailyMetrics.viewsCount}), 0)`.mapWith(Number),
+        watchSum: sql<number>`COALESCE(SUM(${videoDailyMetrics.watchSeconds}), 0)`.mapWith(Number),
+        minDay: sql<string | null>`MIN(${videoDailyMetrics.dayKey})`,
+      })
+      .from(videoDailyMetrics)
+      .where(inArray(videoDailyMetrics.videoId, videoIds))
+      .groupBy(videoDailyMetrics.videoId),
+  ]);
+
+  const candidates: string[] = orderedVideos.map((v) => toUtcDayKey(v.createdAt));
+  for (const r of likeGroups) {
+    if (r.minAt) candidates.push(toUtcDayKey(new Date(r.minAt)));
+  }
+  for (const r of commentGroups) {
+    if (r.minAt) candidates.push(toUtcDayKey(new Date(r.minAt)));
+  }
+  for (const r of metricGroups) {
+    if (r.minDay) candidates.push(r.minDay);
+  }
+
+  const { startDayKey, rangeStartDate, rangeEndExclusiveDate } = resolveRangeWindow(
+    range,
+    endDayKey,
+    candidates
+  );
+
+  const bucketKeys = enumerateBucketKeys(startDayKey, endDayKey, granularity);
+  const seriesMap = new Map<string, VideoComparisonTrendPoint>();
+  for (const key of bucketKeys) {
+    const byVideo: VideoComparisonTrendPoint["byVideo"] = {};
+    for (const pid of uniquePublicIds) {
+      byVideo[pid] = { views: 0, watchSeconds: 0, likes: 0, comments: 0 };
+    }
+    seriesMap.set(key, {
+      bucketKey: key,
+      label: formatBucketLabel(key, granularity),
+      byVideo,
+    });
+  }
+
+  const resolveBucketKey = (dayKey: string): string =>
+    granularity === "week" ? toUtcWeekKey(dayKey) : dayKey;
+
+  // Batched in-range queries across all selected videos
+  const [rangeMetricRows, rangeLikeRows, rangeCommentRows] = await Promise.all([
+    db
+      .select({
+        videoId: videoDailyMetrics.videoId,
+        dayKey: videoDailyMetrics.dayKey,
+        viewsCount: videoDailyMetrics.viewsCount,
+        watchSeconds: videoDailyMetrics.watchSeconds,
+      })
+      .from(videoDailyMetrics)
+      .where(
+        and(
+          inArray(videoDailyMetrics.videoId, videoIds),
+          gte(videoDailyMetrics.dayKey, startDayKey),
+          lte(videoDailyMetrics.dayKey, endDayKey)
+        )
+      ),
+    db
+      .select({
+        videoId: videoLikes.videoId,
+        createdAt: videoLikes.createdAt,
+      })
+      .from(videoLikes)
+      .where(
+        and(
+          inArray(videoLikes.videoId, videoIds),
+          eq(videoLikes.value, 1),
+          gte(videoLikes.createdAt, rangeStartDate),
+          lt(videoLikes.createdAt, rangeEndExclusiveDate)
+        )
+      ),
+    db
+      .select({
+        videoId: comments.videoId,
+        createdAt: comments.createdAt,
+      })
+      .from(comments)
+      .where(
+        and(
+          inArray(comments.videoId, videoIds),
+          gte(comments.createdAt, rangeStartDate),
+          lt(comments.createdAt, rangeEndExclusiveDate)
+        )
+      ),
+  ]);
+
+  const inRangeTotalsByPid = new Map<
+    string,
+    { views: number; watchSeconds: number; likes: number; comments: number }
+  >();
+  for (const pid of uniquePublicIds) {
+    inRangeTotalsByPid.set(pid, { views: 0, watchSeconds: 0, likes: 0, comments: 0 });
+  }
+
+  for (const row of rangeMetricRows) {
+    const pid = publicIdByVideoId.get(row.videoId);
+    if (!pid) continue;
+    const totals = inRangeTotalsByPid.get(pid)!;
+    totals.views += row.viewsCount;
+    totals.watchSeconds += row.watchSeconds;
+    const bucket = seriesMap.get(resolveBucketKey(row.dayKey))?.byVideo[pid];
+    if (bucket) {
+      bucket.views += row.viewsCount;
+      bucket.watchSeconds += row.watchSeconds;
+    }
+  }
+
+  for (const row of rangeLikeRows) {
+    const pid = publicIdByVideoId.get(row.videoId);
+    if (!pid) continue;
+    inRangeTotalsByPid.get(pid)!.likes += 1;
+    const bucket = seriesMap.get(resolveBucketKey(toUtcDayKey(row.createdAt)))?.byVideo[pid];
+    if (bucket) bucket.likes += 1;
+  }
+
+  for (const row of rangeCommentRows) {
+    const pid = publicIdByVideoId.get(row.videoId);
+    if (!pid) continue;
+    inRangeTotalsByPid.get(pid)!.comments += 1;
+    const bucket = seriesMap.get(resolveBucketKey(toUtcDayKey(row.createdAt)))?.byVideo[pid];
+    if (bucket) bucket.comments += 1;
+  }
+
+  const lifetimeLikesMap = new Map(likeGroups.map((r) => [r.videoId, r.count]));
+  const lifetimeCommentsMap = new Map(
+    commentGroups.map((r) => [
+      r.videoId,
+      { total: r.total, topLevel: r.topLevel, replies: r.replies },
+    ])
+  );
+  const lifetimeMetricsMap = new Map(
+    metricGroups.map((r) => [
+      r.videoId,
+      { views: r.viewsSum, watchSeconds: r.watchSum, minDay: r.minDay },
+    ])
+  );
+
+  const comparisonVideos: VideoComparisonEntry[] = orderedVideos.map((v) => {
+    const ltLikes = lifetimeLikesMap.get(v.id) ?? 0;
+    const ltComments = lifetimeCommentsMap.get(v.id) ?? {
+      total: 0,
+      topLevel: 0,
+      replies: 0,
+    };
+    const ltMetric = lifetimeMetricsMap.get(v.id) ?? {
+      views: 0,
+      watchSeconds: 0,
+      minDay: null,
+    };
+    const ir = inRangeTotalsByPid.get(v.publicId)!;
+
+    return {
+      video: {
+        publicId: v.publicId,
+        title: v.title,
+        thumbnailUrl: v.thumbnailUrl,
+        visibility: v.visibility,
+        status: v.status,
+        durationSeconds: v.durationSeconds,
+        createdAt: v.createdAt,
+      },
+      trackingStartDayKey: ltMetric.minDay ?? null,
+      lifetime: {
+        views: v.viewsCount,
+        likes: ltLikes,
+        comments: ltComments.total,
+        topLevelComments: ltComments.topLevel,
+        replyComments: ltComments.replies,
+        trackedViews: ltMetric.views,
+        trackedWatchSeconds: ltMetric.watchSeconds,
+        avgWatchSecondsPerTrackedView: computeAvgTrackedWatchSeconds(
+          ltMetric.watchSeconds,
+          ltMetric.views
+        ),
+        likeToViewRatio: computeSafeRatio(ltLikes, v.viewsCount),
+        commentToViewRatio: computeSafeRatio(ltComments.total, v.viewsCount),
+      },
+      inRange: {
+        views: ir.views,
+        watchSeconds: ir.watchSeconds,
+        likes: ir.likes,
+        comments: ir.comments,
+        avgWatchSecondsPerTrackedView: computeAvgTrackedWatchSeconds(ir.watchSeconds, ir.views),
+        likeToViewRatio: computeSafeRatio(ir.likes, ir.views),
+        commentToViewRatio: computeSafeRatio(ir.comments, ir.views),
+      },
+    };
+  });
+
+  return {
+    range,
+    granularity,
+    startDayKey,
+    endDayKey,
+    videos: comparisonVideos,
+    series: Array.from(seriesMap.values()),
   };
 }

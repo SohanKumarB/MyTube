@@ -88,7 +88,7 @@ const STUDIO_ITEMS: NavItem[] = [
   {
     label: "Creator Studio",
     href: "/studio",
-    match: (loc) => loc === "/studio",
+    match: (loc) => loc === "/studio" || loc.startsWith("/studio/"),
     icon: LayoutDashboard,
   },
   {

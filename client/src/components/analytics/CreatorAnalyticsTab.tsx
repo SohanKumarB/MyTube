@@ -14,6 +14,7 @@ import {
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { formatWatchDuration } from "@/lib/format";
 import { trpc } from "@/lib/trpc";
 import { formatDuration } from "@/lib/youtube";
 import {
@@ -32,16 +33,6 @@ import { Link } from "wouter";
 
 type RangeOption = "7d" | "30d" | "90d" | "all";
 type GranularityOption = "day" | "week";
-
-function formatWatchDuration(totalSeconds: number): string {
-  const clean = Math.max(0, Math.floor(totalSeconds));
-  const hours = Math.floor(clean / 3600);
-  const minutes = Math.floor((clean % 3600) / 60);
-  const seconds = clean % 60;
-  if (hours > 0) return `${hours}h ${minutes}m`;
-  if (minutes > 0) return `${minutes}m ${seconds}s`;
-  return `${seconds}s`;
-}
 
 const viewsChartConfig: ChartConfig = {
   views: {
@@ -346,6 +337,7 @@ export function CreatorAnalyticsTab() {
                   <TableHead>Likes</TableHead>
                   <TableHead>Comments</TableHead>
                   <TableHead>Tracked Watch Time</TableHead>
+                  <TableHead className="text-right">Details</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -389,6 +381,14 @@ export function CreatorAnalyticsTab() {
                     </TableCell>
                     <TableCell className="tabular-nums text-xs">
                       {formatWatchDuration(vid.trackedWatchSeconds)}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <Button asChild variant="ghost" size="sm" className="h-7 gap-1 text-xs">
+                        <Link href={`/studio/videos/${vid.publicId}`}>
+                          <BarChart3 className="h-3.5 w-3.5" />
+                          Performance
+                        </Link>
+                      </Button>
                     </TableCell>
                   </TableRow>
                 ))}

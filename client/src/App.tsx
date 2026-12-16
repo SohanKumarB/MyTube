@@ -1,4 +1,5 @@
 import { AppShell } from "@/components/layout/AppShell";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import AdminPage from "@/pages/AdminPage";
@@ -18,9 +19,22 @@ import SubscriptionsPage from "@/pages/SubscriptionsPage";
 import UploadPage from "@/pages/UploadPage";
 import WatchLaterPage from "@/pages/WatchLaterPage";
 import WatchPage from "@/pages/WatchPage";
+import { Suspense, lazy } from "react";
 import { Route, Switch } from "wouter";
 import ErrorBoundary from "./components/ErrorBoundary";
 import { ThemeProvider } from "./contexts/ThemeContext";
+
+const LazyVideoPerformancePage = lazy(() => import("@/pages/VideoPerformancePage"));
+
+function VideoPerformanceFallback() {
+  return (
+    <div className="space-y-4">
+      <Skeleton className="h-10 w-44" />
+      <Skeleton className="h-32 w-full rounded-xl" />
+      <Skeleton className="h-80 w-full rounded-xl" />
+    </div>
+  );
+}
 
 function Router() {
   return (
@@ -39,6 +53,13 @@ function Router() {
         <Route path="/subscriptions" component={SubscriptionsPage} />
         <Route path="/study" component={StudyPage} />
         <Route path="/studio" component={StudioPage} />
+        <Route path="/studio/videos/:id">
+          {() => (
+            <Suspense fallback={<VideoPerformanceFallback />}>
+              <LazyVideoPerformancePage />
+            </Suspense>
+          )}
+        </Route>
         <Route path="/admin" component={AdminPage} />
         <Route path="/settings" component={SettingsPage} />
         <Route path="/auth" component={AuthPage} />

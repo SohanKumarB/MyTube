@@ -87,4 +87,54 @@ export const analyticsRouter = router({
         mapAnalyticsError(error);
       }
     }),
+
+  getVideoPerformance: protectedProcedure
+    .input(
+      z.object({
+        publicId: z.string().trim().min(1).max(32),
+        range: z.enum(["7d", "30d", "90d", "all"]).default("30d"),
+        granularity: z.enum(["day", "week"]).default("day"),
+      })
+    )
+    .query(async ({ input, ctx }) => {
+      try {
+        return await analyticsDb.getVideoPerformance(ctx.user.id, input.publicId, {
+          range: input.range,
+          granularity: input.granularity,
+        });
+      } catch (error) {
+        mapAnalyticsError(error);
+      }
+    }),
+
+  compareVideos: protectedProcedure
+    .input(
+      z.object({
+        publicIds: z.array(z.string().trim().min(1).max(32)).min(1).max(5),
+        range: z.enum(["7d", "30d", "90d", "all"]).default("30d"),
+        granularity: z.enum(["day", "week"]).default("day"),
+      })
+    )
+    .query(async ({ input, ctx }) => {
+      const rate = checkRateLimit(`user:${ctx.user.id}`, {
+        keyPrefix: "analytics-compare",
+        maxRequests: 60,
+        windowMs: 60_000,
+      });
+      if (!rate.allowed) {
+        throw new TRPCError({
+          code: "TOO_MANY_REQUESTS",
+          message: "Too many comparison queries. Please wait a moment.",
+        });
+      }
+
+      try {
+        return await analyticsDb.compareVideos(ctx.user.id, input.publicIds, {
+          range: input.range,
+          granularity: input.granularity,
+        });
+      } catch (error) {
+        mapAnalyticsError(error);
+      }
+    }),
 });

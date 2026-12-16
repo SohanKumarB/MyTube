@@ -306,6 +306,16 @@ export default function StudioPage() {
                       </TableCell>
                       <TableCell className="text-right space-x-1">
                         <Button
+                          asChild
+                          variant="ghost"
+                          size="icon"
+                          aria-label={`View performance for ${video.title}`}
+                        >
+                          <Link href={`/studio/videos/${video.publicId}`}>
+                            <BarChart3 className="h-4 w-4" />
+                          </Link>
+                        </Button>
+                        <Button
                           variant="ghost"
                           size="icon"
                           aria-label={`Edit ${video.title}`}
