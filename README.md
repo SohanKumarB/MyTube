@@ -46,6 +46,12 @@ MyTube is a modern full-stack video-sharing platform built with React, TypeScrip
 | `pnpm db:generate` | Generate Drizzle SQLite migrations |
 | `pnpm db:migrate` | Apply Drizzle migrations to SQLite |
 
+## Production Configuration & Security Notes
+
+- **Strong `JWT_SECRET` required in production**: When `NODE_ENV=production`, server startup refuses missing, weak, low-entropy, or placeholder secrets such as `.env.example`'s default (`change-me-to-a-long-random-secret`). Generate a random secret of at least 32 characters (e.g. `openssl rand -hex 32`) in `JWT_SECRET` (or `MANUS_JWT_SECRET`).
+- **HTTPS required for production session cookies**: Production deployments set session cookies with `HttpOnly`, `Secure`, and `SameSite=None`, so browsers require HTTPS (terminated by TLS or a reverse proxy). Local HTTP development (`localhost` / `127.0.0.1` / `[::1]` with `NODE_ENV !== "production"`) continues to work over `http://localhost:3000`.
+- **`TRUST_PROXY` reverse-proxy guidance**: Keep `TRUST_PROXY=false` (default) when directly exposed. When running behind a trusted reverse proxy (such as Nginx, Caddy, or a platform ingress) that sets `X-Forwarded-For` and `X-Forwarded-Proto`, set `TRUST_PROXY=1` or `TRUST_PROXY=loopback`. Unsupported values including `TRUST_PROXY=true` are rejected and safely disabled (`false`) to prevent unrestricted header spoofing.
+
 ## License
 
 MIT

@@ -23,6 +23,7 @@ import {
   submitSafely,
 } from "@/lib/pagination";
 import { trpc } from "@/lib/trpc";
+import { buildWatchHref } from "@/lib/playbackPrefs";
 import { formatDuration } from "@/lib/youtube";
 import { History, Play, Search, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -249,13 +250,17 @@ export default function HistoryPage() {
                           Math.round((entry.progressSeconds / entry.video.durationSeconds) * 100)
                         )
                       : 0;
+                  const watchHref = buildWatchHref(entry.video.publicId, {
+                    resumeSeconds: entry.progressSeconds,
+                    durationSeconds: entry.video.durationSeconds,
+                  });
 
                   return (
                     <Card key={entry.video.publicId} className="overflow-hidden">
                       <CardContent className="flex flex-col gap-3 p-3 sm:flex-row sm:items-center sm:justify-between">
                         <div className="flex min-w-0 flex-1 flex-col gap-3 sm:flex-row sm:items-center">
                           <Link
-                            href={`/watch/${entry.video.publicId}`}
+                            href={watchHref}
                             className="relative aspect-video w-full shrink-0 overflow-hidden rounded-lg bg-muted sm:w-44"
                           >
                             {entry.video.thumbnailUrl ? (
@@ -283,7 +288,7 @@ export default function HistoryPage() {
                           </Link>
 
                           <div className="min-w-0 flex-1 space-y-1">
-                            <Link href={`/watch/${entry.video.publicId}`}>
+                            <Link href={watchHref}>
                               <h3 className="line-clamp-2 text-sm font-semibold text-foreground hover:text-primary">
                                 {entry.video.title}
                               </h3>
@@ -304,7 +309,7 @@ export default function HistoryPage() {
 
                         <div className="flex shrink-0 items-center justify-end gap-2">
                           <Button asChild variant="outline" size="sm">
-                            <Link href={`/watch/${entry.video.publicId}`}>Resume</Link>
+                            <Link href={watchHref}>Resume</Link>
                           </Button>
                           <Button
                             type="button"

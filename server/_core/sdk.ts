@@ -6,7 +6,7 @@ import type { Request } from "express";
 import { SignJWT, jwtVerify } from "jose";
 import type { User } from "../../drizzle/schema";
 import * as db from "../db";
-import { ENV } from "./env";
+import { assertProductionJwtSecret, ENV } from "./env";
 import { LOCAL_SESSION_PREFIX, verifyLocalSession } from "./localAuth";
 import type {
   ExchangeTokenRequest,
@@ -156,7 +156,8 @@ class SDKServer {
 
   private getSessionSecret() {
     const secret = ENV.cookieSecret;
-    if (!secret) throw new Error("MANUS_JWT_SECRET is unavailable");
+    if (!secret) throw new Error("JWT_SECRET / MANUS_JWT_SECRET is unavailable");
+    assertProductionJwtSecret(secret, ENV.isProduction);
     return new TextEncoder().encode(secret);
   }
 

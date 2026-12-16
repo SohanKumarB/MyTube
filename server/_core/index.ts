@@ -9,19 +9,28 @@ import { initializeDatabase, pruneAbandonedMediaUploads } from "../db";
 import { registerMediaRoutes } from "../mediaRoutes";
 import { cleanupStaleTempUploads, ensureMediaDirectories } from "../mediaStorage";
 import { createContext } from "./context";
-import { ENV } from "./env";
+import { assertProductionJwtSecret, ENV } from "./env";
 import { pruneExpiredSessions } from "./localAuth";
 import { serveStatic, setupVite } from "./vite";
 
-function resolveTrustProxySetting(raw: string): boolean | number | string {
+/**
+ * Parses Express trust proxy config strictly.
+ * Only "false" / unset, "1", and "loopback" are supported so misconfigured or arbitrary
+ * values (including "true") cannot accidentally enable unrestricted proxy header trust.
+ */
+export function resolveTrustProxySetting(raw: string): false | 1 | "loopback" {
   const trimmed = raw.trim().toLowerCase();
   if (!trimmed || trimmed === "false" || trimmed === "0") return false;
-  if (trimmed === "true") return true;
-  if (/^\d+$/.test(trimmed)) return Number(trimmed);
-  return raw.trim();
+  if (trimmed === "1") return 1;
+  if (trimmed === "loopback") return "loopback";
+  console.warn(
+    "[Config] Unsupported TRUST_PROXY value ignored; proxy trust disabled (allowed: false, 1, loopback)."
+  );
+  return false;
 }
 
 export async function createApp() {
+  assertProductionJwtSecret();
   await initializeDatabase();
   ensureMediaDirectories();
   await Promise.allSettled([
@@ -64,6 +73,7 @@ export async function createApp() {
 }
 
 async function startServer() {
+  assertProductionJwtSecret();
   const app = await createApp();
   const server = createServer(app);
 

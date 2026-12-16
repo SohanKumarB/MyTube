@@ -13,8 +13,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { formatRelativeDate } from "@/lib/format";
 import { submitSafely } from "@/lib/pagination";
 import { PlaybackTelemetryController } from "@/lib/playbackHeartbeat";
+import { parseResumeParam } from "@/lib/playbackPrefs";
 import { trpc } from "@/lib/trpc";
 import { WatchHistorySyncController } from "@/lib/watchHistorySync";
+import { WatchPlayerController } from "@/lib/watchPlayerController";
 import { formatDuration } from "@/lib/youtube";
 import {
   ArrowLeft,
@@ -40,12 +42,14 @@ export default function WatchPage() {
   const params = useParams<{ id: string }>();
   const [, setLocation] = useLocation();
   const search = useSearch();
-  const playlistPublicId = new URLSearchParams(search).get("list") ?? "";
+  const searchParams = new URLSearchParams(search);
+  const playlistPublicId = searchParams.get("list") ?? "";
+  const requestedResumeSeconds = parseResumeParam(search);
+  const shouldAutoplayOnLoad = searchParams.get("autoplay") === "1";
   const { isAuthenticated } = useAuth();
   const utils = trpc.useUtils();
   const publicId = params.id ?? "";
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const countedForRef = useRef<string | null>(null);
   const [liveViews, setLiveViews] = useState<number | null>(null);
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const [reportDialogOpen, setReportDialogOpen] = useState(false);
@@ -101,8 +105,8 @@ export default function WatchPage() {
   if (historySyncRef.current === null) {
     historySyncRef.current = new WatchHistorySyncController({
       throttleMs: 12_000,
-      onSync: (targetPublicId, progressSeconds, meta) => {
-        void submitSafely(async () => {
+      onSync: (targetPublicId, progressSeconds, meta) =>
+        submitSafely(async () => {
           await recordHistoryMutateRef.current({
             videoPublicId: targetPublicId,
             progressSeconds,
@@ -110,8 +114,14 @@ export default function WatchPage() {
           if (meta.isInitial || meta.isFinal) {
             await utils.history.list.invalidate();
           }
-        });
-      },
+        }),
+    });
+  }
+
+  const playerControllerRef = useRef<WatchPlayerController | null>(null);
+  if (playerControllerRef.current === null) {
+    playerControllerRef.current = new WatchPlayerController({
+      historySync: historySyncRef.current,
     });
   }
 
@@ -172,31 +182,72 @@ export default function WatchPage() {
   });
 
   useEffect(() => {
-    countedForRef.current = null;
-    historySyncRef.current?.setVideo(publicId || null);
+    playerControllerRef.current?.setVideo(publicId || null);
     telemetryRef.current?.setVideo(publicId || null);
     setLiveViews(null);
   }, [publicId]);
 
   useEffect(() => {
-    const loadedId = videoQuery.data?.publicId;
-    if (!isAuthenticated || !loadedId) return;
-    historySyncRef.current?.recordInitialOpen(loadedId);
-  }, [isAuthenticated, videoQuery.data?.publicId]);
+    playerControllerRef.current?.syncLifecycle({
+      activeRoutePublicId: publicId,
+      video: videoQuery.data,
+      videoEl: videoRef.current,
+      isAuthenticated,
+      requestedResumeSeconds,
+      playlistPublicId,
+      autoplayOnLoad: shouldAutoplayOnLoad,
+    });
+  }, [
+    isAuthenticated,
+    publicId,
+    videoQuery.data?.publicId,
+    videoQuery.data?.durationSeconds,
+    requestedResumeSeconds,
+    playlistPublicId,
+    shouldAutoplayOnLoad,
+  ]);
+
+  const handleLoadedMetadata = () => {
+    playerControllerRef.current?.applyPlayerSettingsFromMetadata({
+      activeRoutePublicId: publicId,
+      video: videoQuery.data,
+      videoEl: videoRef.current,
+      requestedResumeSeconds,
+      playlistPublicId,
+      autoplayOnLoad: shouldAutoplayOnLoad,
+    });
+  };
 
   const syncHistoryProgress = (force = false) => {
-    if (!isAuthenticated || !publicId || !videoQuery.data) return;
-    const progress = videoRef.current ? Math.floor(videoRef.current.currentTime || 0) : 0;
-    historySyncRef.current?.syncProgress(publicId, progress, { force });
+    playerControllerRef.current?.syncPlaybackProgress({
+      activeRoutePublicId: publicId,
+      video: videoQuery.data,
+      videoEl: videoRef.current,
+      isAuthenticated,
+      force,
+    });
   };
 
   const handleFirstPlay = () => {
     if (!publicId) return;
-    if (countedForRef.current !== publicId) {
-      countedForRef.current = publicId;
+    if (playerControllerRef.current?.markViewCountedIfNeeded(publicId)) {
       incrementViewMutation.mutate({ publicId });
     }
     syncHistoryProgress(false);
+  };
+
+  const handleVideoEnded = () => {
+    telemetryRef.current?.handleEnded();
+    syncHistoryProgress(true);
+
+    const nextHref = playerControllerRef.current?.resolveAutoplayNextHref({
+      videoPublicId: videoQuery.data?.publicId,
+      requestedPlaylistPublicId: playlistPublicId,
+      playlistQueue: playlistQueueQuery.data,
+    });
+    if (nextHref) {
+      setLocation(nextHref);
+    }
   };
 
   const handleShare = async () => {
@@ -356,6 +407,12 @@ export default function WatchPage() {
               controls
               playsInline
               preload="metadata"
+              onLoadedMetadata={handleLoadedMetadata}
+              onTimeUpdate={() => {
+                const activeId = videoQuery.data?.publicId;
+                if (!activeId) return;
+                playerControllerRef.current?.observeTimeUpdate(activeId, videoRef.current);
+              }}
               onPlay={handleFirstPlay}
               onPlaying={() => {
                 telemetryRef.current?.setBuffering(false);
@@ -366,10 +423,7 @@ export default function WatchPage() {
                 telemetryRef.current?.setPlaying(false);
                 syncHistoryProgress(false);
               }}
-              onEnded={() => {
-                telemetryRef.current?.handleEnded();
-                syncHistoryProgress(true);
-              }}
+              onEnded={handleVideoEnded}
               onError={() => {
                 telemetryRef.current?.handleError();
               }}

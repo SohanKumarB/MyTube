@@ -13,41 +13,23 @@ import { useState } from "react";
 import { Link } from "wouter";
 import { toast } from "sonner";
 
-const PREFS_KEY = "mytube.playback_prefs.v1";
-
-interface PlaybackPrefs {
-  defaultSpeed: string;
-  autoplayNext: boolean;
-}
-
-function loadPrefs(): PlaybackPrefs {
-  try {
-    const raw = window.localStorage.getItem(PREFS_KEY);
-    if (!raw) return { defaultSpeed: "1", autoplayNext: true };
-    const parsed = JSON.parse(raw) as Partial<PlaybackPrefs>;
-    return {
-      defaultSpeed: typeof parsed.defaultSpeed === "string" ? parsed.defaultSpeed : "1",
-      autoplayNext: parsed.autoplayNext ?? true,
-    };
-  } catch {
-    return { defaultSpeed: "1", autoplayNext: true };
-  }
-}
+import {
+  loadPlaybackPrefs,
+  normalizePlaybackPrefs,
+  savePlaybackPrefs,
+  type PlaybackPrefs,
+} from "@/lib/playbackPrefs";
 
 export default function SettingsPage() {
   const { user, isAuthenticated } = useAuth();
   const { theme, toggleTheme } = useTheme();
-  const [prefs, setPrefs] = useState<PlaybackPrefs>(() => loadPrefs());
+  const [prefs, setPrefs] = useState<PlaybackPrefs>(() => loadPlaybackPrefs());
   const myChannelQuery = trpc.channel.mine.useQuery(undefined, { enabled: isAuthenticated });
 
   const updatePrefs = (next: PlaybackPrefs) => {
-    setPrefs(next);
-    try {
-      window.localStorage.setItem(PREFS_KEY, JSON.stringify(next));
-      toast.success("Playback preference saved");
-    } catch {
-      // ignore storage errors
-    }
+    const normalized = savePlaybackPrefs(next);
+    setPrefs(normalized);
+    toast.success("Playback preference saved");
   };
 
   return (
@@ -94,7 +76,12 @@ export default function SettingsPage() {
             </div>
             <Select
               value={prefs.defaultSpeed}
-              onValueChange={(value) => updatePrefs({ ...prefs, defaultSpeed: value })}
+              onValueChange={(value) =>
+                updatePrefs({
+                  ...prefs,
+                  defaultSpeed: normalizePlaybackPrefs({ defaultSpeed: value }).defaultSpeed,
+                })
+              }
             >
               <SelectTrigger className="w-28">
                 <SelectValue />

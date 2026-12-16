@@ -934,7 +934,9 @@ export async function recordWatchHistory(
       set: {
         watchedAt: now,
         ...(safeProgress !== undefined && safeProgress > 0
-          ? { progressSeconds: safeProgress }
+          ? {
+              progressSeconds: sql`MAX(${watchHistory.progressSeconds}, ${safeProgress})`,
+            }
           : {}),
       },
     });
