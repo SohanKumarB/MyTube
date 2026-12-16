@@ -2,6 +2,7 @@ import { systemRouter } from "./_core/systemRouter";
 import { publicProcedure, router } from "./_core/trpc";
 import * as db from "./db";
 import { adminRouter } from "./routers/adminRouter";
+import { aiRouter } from "./routers/aiRouter";
 import { authRouter } from "./routers/authRouter";
 import { analyticsRouter } from "./routers/analyticsRouter";
 import { channelRouter } from "./routers/channelRouter";
@@ -30,6 +31,7 @@ export const appRouter = router({
   analytics: analyticsRouter,
   report: reportRouter,
   transcript: transcriptRouter,
+  ai: aiRouter,
   categories: router({
     list: publicProcedure.query(async () => db.listCategories()),
   }),

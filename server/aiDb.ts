@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, inArray, lt, or, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import {
+  AI_ARTIFACT_TYPES,
   AI_CONSENT_PURPOSE,
   AI_DISCLOSURE_VERSION,
   videoAiArtifacts,
@@ -18,6 +19,7 @@ import {
   type VideoTranscript,
   type VideoTranscriptSegment,
 } from "../drizzle/schema";
+import { getAIStatus, resolveAIProvider, type AIProviderId } from "./_core/ai";
 import { checkRateLimit } from "./_core/rateLimit";
 import { getDb, getSqliteClient } from "./db";
 import { assertReadableVideo, TranscriptDbError } from "./transcriptDb";
@@ -92,6 +94,71 @@ export interface PublicTranscriptSearchHit {
   snippet: string;
 }
 
+export interface PaginatedTranscriptSearchHit extends PublicTranscriptSearchHit {
+  matchedStartSeconds: number | null;
+  matchedCueText: string | null;
+}
+
+export interface CreatorTranscriptSearchHit extends PaginatedTranscriptSearchHit {
+  visibility: Video["visibility"];
+  status: Video["status"];
+}
+
+export interface InVideoTranscriptSearchHit {
+  cueIndex: number | null;
+  startMs: number | null;
+  endMs: number | null;
+  snippet: string;
+}
+
+export interface SafeOwnerJobView {
+  publicId: string;
+  artifactType: AiArtifactType;
+  status: AiJobStatus;
+  provider: string | null;
+  model: string | null;
+  transcriptVersion: number;
+  errorCode: string | null;
+  errorMessage: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+  completedAt: Date | null;
+}
+
+export interface PublicSafeArtifactView {
+  publicId: string;
+  artifactType: AiArtifactType;
+  status: AiArtifactStatus;
+  provider: string | null;
+  model: string | null;
+  transcriptVersion: number;
+  transcriptContentHash: string;
+  payload: unknown;
+  createdAt: Date;
+  updatedAt: Date;
+  isStale?: boolean;
+  publiclyVisible?: boolean;
+}
+
+export interface VideoIntelligenceApiResponse {
+  videoPublicId: string;
+  isOwner: boolean;
+  aiConfigured: boolean;
+  hasTranscript: boolean;
+  hasTimestamps: boolean;
+  currentTranscriptVersion: number | null;
+  consentActive?: boolean;
+  artifacts: PublicSafeArtifactView[];
+  jobs: SafeOwnerJobView[];
+}
+
+export type BatchArtifactSkipReason = "already_fresh" | "already_queued";
+
+export interface BatchEnqueueResult {
+  queued: SafeOwnerJobView[];
+  skipped: Array<{ artifactType: AiArtifactType; reason: BatchArtifactSkipReason }>;
+}
+
 function evaluateConsentStatus(
   video: Video | undefined,
   transcript: VideoTranscript | undefined,
@@ -155,7 +222,8 @@ export async function enqueueAiArtifactJob(
   input: {
     videoPublicId: string;
     artifactType: AiArtifactType;
-    preferredProvider?: string;
+    preferredProvider?: AIProviderId;
+    requireConfiguredProvider?: boolean;
     bypassRateLimit?: boolean;
   }
 ): Promise<VideoAiJob> {
@@ -214,6 +282,22 @@ export async function enqueueAiArtifactJob(
       const consentCheck = evaluateConsentStatus(video, transcript);
       if (!consentCheck.ok) {
         throw new AiDbError("FORBIDDEN", consentCheck.message);
+      }
+
+      const requiresExternalProvider = !(
+        input.artifactType === "chapters" && !transcript.hasTimestamps
+      );
+      if (
+        input.requireConfiguredProvider &&
+        requiresExternalProvider &&
+        !resolveAIProvider(input.preferredProvider)
+      ) {
+        throw new AiDbError(
+          "BAD_REQUEST",
+          input.preferredProvider
+            ? `Requested AI provider (${input.preferredProvider}) is not configured.`
+            : "No external AI provider is configured."
+        );
       }
 
       const activeUserJobs = tx
@@ -903,13 +987,12 @@ export async function listVideoAiJobsForOwner(
 }
 
 /**
- * Sanitizes raw user search input into safe quoted FTS5 terms so FTS operators
- * or malformed syntax can never cause SQL errors or injection.
+ * Extracts sanitized alphanumeric search tokens (no FTS operators/punctuation).
  */
-export function buildSafeFts5MatchQuery(rawQuery: string): string | null {
+export function extractSafeSearchTokens(rawQuery: string, maxTokens = 10): string[] {
   const tokens = rawQuery.match(/[\p{L}\p{N}]+/gu);
   if (!tokens || tokens.length === 0) {
-    return null;
+    return [];
   }
 
   const cleanTokens: string[] = [];
@@ -918,11 +1001,27 @@ export function buildSafeFts5MatchQuery(rawQuery: string): string | null {
     const clipped = token.slice(0, 48).toLowerCase();
     if (!clipped || seen.has(clipped)) continue;
     seen.add(clipped);
-    cleanTokens.push(`"${clipped}"`);
-    if (cleanTokens.length >= 10) break;
+    cleanTokens.push(clipped);
+    if (cleanTokens.length >= maxTokens) break;
   }
+  return cleanTokens;
+}
 
-  return cleanTokens.length > 0 ? cleanTokens.join(" ") : null;
+/**
+ * Sanitizes raw user search input into safe quoted FTS5 AND terms so FTS operators
+ * or malformed syntax can never cause SQL errors or injection.
+ */
+export function buildSafeFts5MatchQuery(rawQuery: string): string | null {
+  const tokens = extractSafeSearchTokens(rawQuery, 10);
+  return tokens.length > 0 ? tokens.map((t) => `"${t}"`).join(" ") : null;
+}
+
+/**
+ * Sanitizes raw user query tokens into safe quoted FTS5 OR terms for segment BM25 ranking.
+ */
+export function buildSafeFts5OrQuery(rawQuery: string, maxTokens = 12): string | null {
+  const tokens = extractSafeSearchTokens(rawQuery, maxTokens);
+  return tokens.length > 0 ? tokens.map((t) => `"${t}"`).join(" OR ") : null;
 }
 
 /**
@@ -968,4 +1067,570 @@ export async function searchPublicTranscriptsFts(
   `);
 
   return stmt.all(ftsQuery, limit, offset) as PublicTranscriptSearchHit[];
+}
+
+function findTopSegmentMatchForVideo(
+  sqlite: NonNullable<ReturnType<typeof getSqliteClient>>,
+  videoId: number,
+  andQuery: string,
+  orQuery: string | null
+): { startMs: number; snippet: string } | null {
+  const stmt = sqlite.prepare(`
+    SELECT
+      startMs AS startMs,
+      snippet(video_transcript_segment_fts, 3, '[', ']', '...', 18) AS snippet
+    FROM video_transcript_segment_fts
+    WHERE videoId = ?
+      AND video_transcript_segment_fts MATCH ?
+    ORDER BY bm25(video_transcript_segment_fts) ASC, startMs ASC
+    LIMIT 1
+  `);
+
+  const exactHit = stmt.get(videoId, andQuery) as { startMs: number; snippet: string } | undefined;
+  if (exactHit) return exactHit;
+
+  if (orQuery && orQuery !== andQuery) {
+    const broadHit = stmt.get(videoId, orQuery) as { startMs: number; snippet: string } | undefined;
+    if (broadHit) return broadHit;
+  }
+
+  return null;
+}
+
+/**
+ * Global public transcript discovery returning BM25-ranked matches, matched cue timestamps
+ * via segment-level FTS5, and bounded offset pagination.
+ */
+export async function searchPublicTranscriptsPaginated(
+  rawQuery: string,
+  options: { limit?: number; offset?: number } = {}
+): Promise<{
+  items: PaginatedTranscriptSearchHit[];
+  hasMore: boolean;
+  nextOffset: number | null;
+}> {
+  const andQuery = buildSafeFts5MatchQuery(rawQuery);
+  if (!andQuery) {
+    return { items: [], hasMore: false, nextOffset: null };
+  }
+  const orQuery = buildSafeFts5OrQuery(rawQuery);
+
+  await getDb();
+  const sqlite = getSqliteClient();
+  if (!sqlite) {
+    return { items: [], hasMore: false, nextOffset: null };
+  }
+
+  const limit = Math.min(30, Math.max(1, options.limit ?? 15));
+  const offset = Math.max(0, options.offset ?? 0);
+
+  const stmt = sqlite.prepare(`
+    SELECT
+      v.id AS videoInternalId,
+      v.publicId AS videoPublicId,
+      v.title AS title,
+      c.handle AS channelHandle,
+      c.displayName AS channelName,
+      vt.language AS language,
+      vt.version AS transcriptVersion,
+      vt.hasTimestamps AS hasTimestamps,
+      snippet(video_transcript_fts, 1, '[', ']', '...', 18) AS snippet
+    FROM video_transcript_fts
+    INNER JOIN videos v ON v.id = video_transcript_fts.videoId
+    INNER JOIN channels c ON c.userId = v.userId
+    INNER JOIN video_transcripts vt ON vt.videoId = v.id
+    WHERE video_transcript_fts MATCH ?
+      AND v.visibility = 'public'
+      AND v.status = 'ready'
+    ORDER BY bm25(video_transcript_fts) ASC, v.createdAt DESC
+    LIMIT ? OFFSET ?
+  `);
+
+  const rows = stmt.all(andQuery, limit + 1, offset) as Array<
+    PublicTranscriptSearchHit & { videoInternalId: number; hasTimestamps: number }
+  >;
+
+  const hasMore = rows.length > limit;
+  const pageRows = hasMore ? rows.slice(0, limit) : rows;
+
+  const items: PaginatedTranscriptSearchHit[] = pageRows.map((row) => {
+    const segHit = row.hasTimestamps
+      ? findTopSegmentMatchForVideo(sqlite, row.videoInternalId, andQuery, orQuery)
+      : null;
+    return {
+      videoPublicId: row.videoPublicId,
+      title: row.title,
+      channelHandle: row.channelHandle,
+      channelName: row.channelName,
+      language: row.language,
+      transcriptVersion: row.transcriptVersion,
+      snippet: row.snippet,
+      matchedStartSeconds: segHit ? Math.max(0, Math.floor(segHit.startMs / 1000)) : null,
+      matchedCueText: segHit ? segHit.snippet : null,
+    };
+  });
+
+  return {
+    items,
+    hasMore,
+    nextOffset: hasMore ? offset + items.length : null,
+  };
+}
+
+/**
+ * Searches a creator's own non-blocked videos (public, unlisted, private) using FTS5.
+ */
+export async function searchOwnerTranscriptsFts(
+  actor: User,
+  rawQuery: string,
+  options: { limit?: number; offset?: number } = {}
+): Promise<{
+  items: CreatorTranscriptSearchHit[];
+  hasMore: boolean;
+  nextOffset: number | null;
+}> {
+  const andQuery = buildSafeFts5MatchQuery(rawQuery);
+  if (!andQuery) {
+    return { items: [], hasMore: false, nextOffset: null };
+  }
+  const orQuery = buildSafeFts5OrQuery(rawQuery);
+
+  await getDb();
+  const sqlite = getSqliteClient();
+  if (!sqlite) {
+    return { items: [], hasMore: false, nextOffset: null };
+  }
+
+  const limit = Math.min(30, Math.max(1, options.limit ?? 15));
+  const offset = Math.max(0, options.offset ?? 0);
+
+  const stmt = sqlite.prepare(`
+    SELECT
+      v.id AS videoInternalId,
+      v.publicId AS videoPublicId,
+      v.title AS title,
+      v.visibility AS visibility,
+      v.status AS status,
+      c.handle AS channelHandle,
+      c.displayName AS channelName,
+      vt.language AS language,
+      vt.version AS transcriptVersion,
+      vt.hasTimestamps AS hasTimestamps,
+      snippet(video_transcript_fts, 1, '[', ']', '...', 18) AS snippet
+    FROM video_transcript_fts
+    INNER JOIN videos v ON v.id = video_transcript_fts.videoId
+    INNER JOIN channels c ON c.userId = v.userId
+    INNER JOIN video_transcripts vt ON vt.videoId = v.id
+    WHERE video_transcript_fts MATCH ?
+      AND v.userId = ?
+      AND v.status != 'blocked'
+    ORDER BY bm25(video_transcript_fts) ASC, v.createdAt DESC
+    LIMIT ? OFFSET ?
+  `);
+
+  const rows = stmt.all(andQuery, actor.id, limit + 1, offset) as Array<
+    CreatorTranscriptSearchHit & { videoInternalId: number; hasTimestamps: number }
+  >;
+
+  const hasMore = rows.length > limit;
+  const pageRows = hasMore ? rows.slice(0, limit) : rows;
+
+  const items: CreatorTranscriptSearchHit[] = pageRows.map((row) => {
+    const segHit = row.hasTimestamps
+      ? findTopSegmentMatchForVideo(sqlite, row.videoInternalId, andQuery, orQuery)
+      : null;
+    return {
+      videoPublicId: row.videoPublicId,
+      title: row.title,
+      visibility: row.visibility,
+      status: row.status,
+      channelHandle: row.channelHandle,
+      channelName: row.channelName,
+      language: row.language,
+      transcriptVersion: row.transcriptVersion,
+      snippet: row.snippet,
+      matchedStartSeconds: segHit ? Math.max(0, Math.floor(segHit.startMs / 1000)) : null,
+      matchedCueText: segHit ? segHit.snippet : null,
+    };
+  });
+
+  return {
+    items,
+    hasMore,
+    nextOffset: hasMore ? offset + items.length : null,
+  };
+}
+
+/**
+ * In-video transcript search respecting full readability rules (private, unlisted, blocked, processing).
+ */
+export async function searchSingleVideoTranscriptCues(
+  videoPublicId: string,
+  rawQuery: string,
+  viewer: User | null,
+  options: { limit?: number; offset?: number } = {}
+): Promise<{
+  hasTimestamps: boolean;
+  items: InVideoTranscriptSearchHit[];
+  hasMore: boolean;
+  nextOffset: number | null;
+}> {
+  const db = await getDb();
+  const [video] = await db
+    .select()
+    .from(videos)
+    .where(eq(videos.publicId, videoPublicId))
+    .limit(1);
+
+  let accessible: Video;
+  try {
+    accessible = assertReadableVideo(video, viewer);
+  } catch (err) {
+    if (err instanceof TranscriptDbError) {
+      throw new AiDbError(err.code, err.message);
+    }
+    throw err;
+  }
+
+  const [transcript] = await db
+    .select()
+    .from(videoTranscripts)
+    .where(eq(videoTranscripts.videoId, accessible.id))
+    .limit(1);
+
+  if (!transcript) {
+    return { hasTimestamps: false, items: [], hasMore: false, nextOffset: null };
+  }
+
+  const tokens = extractSafeSearchTokens(rawQuery, 10);
+  if (tokens.length === 0) {
+    return {
+      hasTimestamps: transcript.hasTimestamps,
+      items: [],
+      hasMore: false,
+      nextOffset: null,
+    };
+  }
+
+  const limit = Math.min(30, Math.max(1, options.limit ?? 20));
+  const offset = Math.max(0, options.offset ?? 0);
+
+  if (transcript.hasTimestamps) {
+    const sqlite = getSqliteClient();
+    if (!sqlite) {
+      return { hasTimestamps: true, items: [], hasMore: false, nextOffset: null };
+    }
+
+    const andQuery = tokens.map((t) => `"${t}"`).join(" ");
+    const stmt = sqlite.prepare(`
+      SELECT
+        s.cueIndex AS cueIndex,
+        s.startMs AS startMs,
+        s.endMs AS endMs,
+        snippet(video_transcript_segment_fts, 3, '[', ']', '...', 18) AS snippet
+      FROM video_transcript_segment_fts
+      INNER JOIN video_transcript_segments s ON s.id = video_transcript_segment_fts.segmentId
+      WHERE video_transcript_segment_fts.videoId = ?
+        AND video_transcript_segment_fts MATCH ?
+      ORDER BY bm25(video_transcript_segment_fts) ASC, s.cueIndex ASC
+      LIMIT ? OFFSET ?
+    `);
+
+    let rows = stmt.all(accessible.id, andQuery, limit + 1, offset) as InVideoTranscriptSearchHit[];
+    if (rows.length === 0 && tokens.length > 1) {
+      let useOrFallback = offset === 0;
+      if (!useOrFallback) {
+        const andExistsStmt = sqlite.prepare(`
+          SELECT 1 AS found
+          FROM video_transcript_segment_fts
+          WHERE video_transcript_segment_fts.videoId = ?
+            AND video_transcript_segment_fts MATCH ?
+          LIMIT 1
+        `);
+        useOrFallback = !andExistsStmt.get(accessible.id, andQuery);
+      }
+
+      if (useOrFallback) {
+        const orQuery = tokens.map((t) => `"${t}"`).join(" OR ");
+        rows = stmt.all(accessible.id, orQuery, limit + 1, offset) as InVideoTranscriptSearchHit[];
+      }
+    }
+
+    const hasMore = rows.length > limit;
+    const items = hasMore ? rows.slice(0, limit) : rows;
+    return {
+      hasTimestamps: true,
+      items,
+      hasMore,
+      nextOffset: hasMore ? offset + items.length : null,
+    };
+  }
+
+  // Plain-text fallback: bounded local matching with zero AI egress.
+  const sentences = transcript.fullText
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  const matching = sentences.filter((s) => {
+    const lower = s.toLowerCase();
+    return tokens.every((tok) => lower.includes(tok));
+  });
+  const paged = matching.slice(offset, offset + limit + 1);
+  const hasMore = paged.length > limit;
+  const items: InVideoTranscriptSearchHit[] = (hasMore ? paged.slice(0, limit) : paged).map(
+    (line) => ({
+      cueIndex: null,
+      startMs: null,
+      endMs: null,
+      snippet: line.slice(0, 300),
+    })
+  );
+
+  return {
+    hasTimestamps: false,
+    items,
+    hasMore,
+    nextOffset: hasMore ? offset + items.length : null,
+  };
+}
+
+/**
+ * Privacy-safe AI intelligence query for Stage 2B APIs.
+ * Never exposes consentActive, stale/revoked artifacts, or job queue state to non-owners.
+ */
+export async function getVideoIntelligenceForApi(
+  videoPublicId: string,
+  viewer: User | null
+): Promise<VideoIntelligenceApiResponse> {
+  const db = await getDb();
+  const [video] = await db
+    .select()
+    .from(videos)
+    .where(eq(videos.publicId, videoPublicId))
+    .limit(1);
+
+  let accessible: Video;
+  try {
+    accessible = assertReadableVideo(video, viewer);
+  } catch (err) {
+    if (err instanceof TranscriptDbError) {
+      throw new AiDbError(err.code, err.message);
+    }
+    throw err;
+  }
+
+  const [transcript] = await db
+    .select()
+    .from(videoTranscripts)
+    .where(eq(videoTranscripts.videoId, accessible.id))
+    .limit(1);
+
+  const consentActive = Boolean(
+    transcript &&
+      transcript.allowExternalAi &&
+      transcript.externalAiConsentAt &&
+      transcript.externalAiConsentPurpose === AI_CONSENT_PURPOSE &&
+      transcript.externalAiDisclosureVersion === AI_DISCLOSURE_VERSION
+  );
+
+  const rows: VideoAiArtifact[] = await db
+    .select()
+    .from(videoAiArtifacts)
+    .where(eq(videoAiArtifacts.videoId, accessible.id))
+    .orderBy(asc(videoAiArtifacts.artifactType));
+
+  const isOwner = Boolean(viewer && viewer.id === accessible.userId);
+  const artifacts: PublicSafeArtifactView[] = [];
+
+  for (const row of rows) {
+    const isStale =
+      !transcript ||
+      row.transcriptId !== transcript.id ||
+      row.transcriptVersion !== transcript.version ||
+      row.transcriptContentHash !== transcript.contentHash;
+    const publiclyVisible = !isStale && consentActive && accessible.status === "ready";
+
+    if (!isOwner && !publiclyVisible) {
+      continue;
+    }
+
+    artifacts.push({
+      publicId: row.publicId,
+      artifactType: row.artifactType,
+      status: row.status,
+      provider: row.provider ?? null,
+      model: row.model ?? null,
+      transcriptVersion: row.transcriptVersion,
+      transcriptContentHash: row.transcriptContentHash,
+      payload: parseStoredPayload(row.payloadJson),
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+      ...(isOwner ? { isStale, publiclyVisible } : {}),
+    });
+  }
+
+  let jobs: SafeOwnerJobView[] = [];
+  if (isOwner) {
+    const jobRows = await db
+      .select()
+      .from(videoAiJobs)
+      .where(eq(videoAiJobs.videoId, accessible.id))
+      .orderBy(desc(videoAiJobs.createdAt), desc(videoAiJobs.id))
+      .limit(15);
+
+    jobs = jobRows.map((j) => ({
+      publicId: j.publicId,
+      artifactType: j.artifactType,
+      status: j.status,
+      provider: j.provider ?? null,
+      model: j.model ?? null,
+      transcriptVersion: j.transcriptVersion,
+      errorCode: j.errorCode ?? null,
+      errorMessage: j.errorMessage ?? null,
+      createdAt: j.createdAt,
+      updatedAt: j.updatedAt,
+      completedAt: j.completedAt ?? null,
+    }));
+  }
+
+  return {
+    videoPublicId: accessible.publicId,
+    isOwner,
+    aiConfigured: getAIStatus().configured,
+    hasTranscript: Boolean(transcript),
+    hasTimestamps: Boolean(transcript?.hasTimestamps),
+    currentTranscriptVersion: transcript?.version ?? null,
+    ...(isOwner ? { consentActive } : {}),
+    artifacts,
+    jobs,
+  };
+}
+
+/**
+ * Enqueues missing, stale, or explicitly regenerated AI artifact jobs for a creator video.
+ * Preserves existing valid artifacts until replacements succeed cleanly.
+ */
+export async function enqueueBatchAiArtifactJobs(
+  actor: User,
+  input: {
+    videoPublicId: string;
+    preferredProvider?: AIProviderId;
+    forceRegenerate?: boolean;
+    onAnyQueued?: () => void;
+  }
+): Promise<BatchEnqueueResult> {
+  const db = await getDb();
+  const [video] = await db
+    .select()
+    .from(videos)
+    .where(eq(videos.publicId, input.videoPublicId))
+    .limit(1);
+
+  if (!video) {
+    throw new AiDbError("NOT_FOUND", "Video not found.");
+  }
+  if (video.userId !== actor.id) {
+    throw new AiDbError("FORBIDDEN", "Only the video creator can generate AI artifacts.");
+  }
+  if (video.status === "blocked") {
+    throw new AiDbError("FORBIDDEN", "Blocked videos cannot be processed by AI.");
+  }
+  if (video.status !== "ready") {
+    throw new AiDbError("BAD_REQUEST", "Video must finish processing before AI generation.");
+  }
+
+  const [transcript] = await db
+    .select()
+    .from(videoTranscripts)
+    .where(eq(videoTranscripts.videoId, video.id))
+    .limit(1);
+
+  if (!transcript) {
+    throw new AiDbError(
+      "BAD_REQUEST",
+      "Upload or paste a transcript before generating AI artifacts."
+    );
+  }
+
+  const consentCheck = evaluateConsentStatus(video, transcript);
+  if (!consentCheck.ok) {
+    throw new AiDbError("FORBIDDEN", consentCheck.message);
+  }
+
+  const existingArtifacts = await db
+    .select()
+    .from(videoAiArtifacts)
+    .where(eq(videoAiArtifacts.videoId, video.id));
+
+  const freshSet = new Set<AiArtifactType>();
+  if (!input.forceRegenerate) {
+    for (const art of existingArtifacts) {
+      if (
+        art.transcriptId === transcript.id &&
+        art.transcriptVersion === transcript.version &&
+        art.transcriptContentHash === transcript.contentHash
+      ) {
+        freshSet.add(art.artifactType);
+      }
+    }
+  }
+
+  const queued: SafeOwnerJobView[] = [];
+  const skipped: Array<{ artifactType: AiArtifactType; reason: BatchArtifactSkipReason }> = [];
+  const providerAvailable = resolveAIProvider(input.preferredProvider) !== null;
+
+  const anyNeedsExternalProvider = AI_ARTIFACT_TYPES.some(
+    (artifactType) =>
+      !freshSet.has(artifactType) && !(artifactType === "chapters" && !transcript.hasTimestamps)
+  );
+  if (anyNeedsExternalProvider && !providerAvailable) {
+    throw new AiDbError(
+      "BAD_REQUEST",
+      input.preferredProvider
+        ? `Requested AI provider (${input.preferredProvider}) is not configured.`
+        : "No external AI provider is configured."
+    );
+  }
+
+  try {
+    for (const artifactType of AI_ARTIFACT_TYPES) {
+      if (freshSet.has(artifactType)) {
+        skipped.push({ artifactType, reason: "already_fresh" });
+        continue;
+      }
+
+      try {
+        const job = await enqueueAiArtifactJob(actor, {
+          videoPublicId: input.videoPublicId,
+          artifactType,
+          preferredProvider: input.preferredProvider,
+        });
+        queued.push({
+          publicId: job.publicId,
+          artifactType: job.artifactType,
+          status: job.status,
+          provider: job.provider ?? null,
+          model: job.model ?? null,
+          transcriptVersion: job.transcriptVersion,
+          errorCode: job.errorCode ?? null,
+          errorMessage: job.errorMessage ?? null,
+          createdAt: job.createdAt,
+          updatedAt: job.updatedAt,
+          completedAt: job.completedAt ?? null,
+        });
+      } catch (err) {
+        if (err instanceof AiDbError && err.code === "CONFLICT") {
+          skipped.push({ artifactType, reason: "already_queued" });
+          continue;
+        }
+        throw err;
+      }
+    }
+  } finally {
+    if (queued.length > 0) {
+      input.onAnyQueued?.();
+    }
+  }
+
+  return { queued, skipped };
 }

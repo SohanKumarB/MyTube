@@ -359,3 +359,38 @@ export function wrapUntrustedTranscript(content: string): string {
     .trim();
   return `<untrusted_transcript_data>\n${sanitized}\n</untrusted_transcript_data>`;
 }
+
+export const askAiCitationSchema = z.object({
+  startSeconds: z.number().finite().nonnegative().nullable(),
+  quote: z.string().trim().min(1).max(260),
+});
+
+export type AskAiCitation = z.infer<typeof askAiCitationSchema>;
+
+export const askAiResponseSchema = z.object({
+  answer: z.string().trim().min(1).max(2000),
+  insufficientContext: z.boolean(),
+  citations: z.array(askAiCitationSchema).max(6),
+});
+
+export type AskAiResponsePayload = z.infer<typeof askAiResponseSchema>;
+
+export function wrapUntrustedQuestion(question: string): string {
+  const sanitized = question
+    .replace(/<\s*\/?\s*untrusted_user_question\s*>/gi, "[question_tag_removed]")
+    .trim();
+  return `<untrusted_user_question>\n${sanitized}\n</untrusted_user_question>`;
+}
+
+/**
+ * Normalizes whitespace and punctuation lightly for deterministic quote verification.
+ */
+export function normalizeTextForQuoteMatch(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[^\p{L}\p{N}'"]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}

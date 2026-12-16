@@ -28,6 +28,25 @@ function syncTranscriptFtsInTx(tx: SqliteTx, videoId: number, fullText: string |
   }
 }
 
+function clearSegmentFtsInTx(tx: SqliteTx, videoId: number): void {
+  tx.run(sql`DELETE FROM video_transcript_segment_fts WHERE videoId = ${videoId}`);
+}
+
+function insertSegmentFtsBatchInTx(
+  tx: SqliteTx,
+  videoId: number,
+  rows: Array<{ id: number; startMs: number; text: string }>
+): void {
+  if (rows.length === 0) return;
+  const tuples = sql.join(
+    rows.map((r) => sql`(${videoId}, ${r.id}, ${r.startMs}, ${r.text})`),
+    sql`, `
+  );
+  tx.run(
+    sql`INSERT INTO video_transcript_segment_fts (videoId, segmentId, startMs, text) VALUES ${tuples}`
+  );
+}
+
 function cancelActiveAiJobsInTx(
   tx: SqliteTx,
   videoId: number,
@@ -360,6 +379,7 @@ export async function upsertCreatorTranscript(
       throw new Error("Failed to persist transcript record.");
     }
 
+    clearSegmentFtsInTx(tx, video.id);
     if (parsed.segments.length > 0) {
       for (let i = 0; i < parsed.segments.length; i += SEGMENT_INSERT_BATCH_SIZE) {
         const chunk = parsed.segments.slice(i, i + SEGMENT_INSERT_BATCH_SIZE).map((seg) => ({
@@ -370,7 +390,16 @@ export async function upsertCreatorTranscript(
           endMs: seg.endMs,
           text: seg.text,
         }));
-        tx.insert(videoTranscriptSegments).values(chunk).run();
+        const inserted = tx
+          .insert(videoTranscriptSegments)
+          .values(chunk)
+          .returning({
+            id: videoTranscriptSegments.id,
+            startMs: videoTranscriptSegments.startMs,
+            text: videoTranscriptSegments.text,
+          })
+          .all();
+        insertSegmentFtsBatchInTx(tx, video.id, inserted);
       }
     }
 
@@ -507,6 +536,7 @@ export async function deleteVideoTranscript(
     }
 
     syncTranscriptFtsInTx(tx, video.id, null);
+    clearSegmentFtsInTx(tx, video.id);
 
     return { deleted: true, publicId: video.publicId };
   });

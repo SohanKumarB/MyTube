@@ -1044,6 +1044,7 @@ export async function deleteVideoAndCollectMedia(
       .all();
 
     tx.run(sql`DELETE FROM video_transcript_fts WHERE videoId = ${existing.id}`);
+    tx.run(sql`DELETE FROM video_transcript_segment_fts WHERE videoId = ${existing.id}`);
 
     const keysToDelete: string[] = [];
 
