@@ -9,6 +9,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
+import { ReportVideoDialog } from "@/components/video/ReportVideoDialog";
 import { SaveToPlaylistDialog } from "@/components/video/SaveToPlaylistDialog";
 import { submitSafely } from "@/lib/pagination";
 import { trpc } from "@/lib/trpc";
@@ -16,6 +17,7 @@ import { formatDuration } from "@/lib/youtube";
 import {
   Check,
   Clock,
+  Flag,
   ListPlus,
   MessageSquare,
   MoreVertical,
@@ -45,6 +47,7 @@ export function VideoCard({ video }: { video: VideoCardItem }) {
   const [, setLocation] = useLocation();
   const utils = trpc.useUtils();
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
+  const [reportDialogOpen, setReportDialogOpen] = useState(false);
 
   const watchLaterIdsQuery = trpc.watchLater.listVideoIds.useQuery(undefined, {
     enabled: isAuthenticated,
@@ -97,6 +100,15 @@ export function VideoCard({ video }: { video: VideoCardItem }) {
       return;
     }
     setSaveDialogOpen(true);
+  };
+
+  const handleOpenReportDialog = () => {
+    if (!isAuthenticated) {
+      toast.info("Sign in to report videos.");
+      setLocation("/auth");
+      return;
+    }
+    setReportDialogOpen(true);
   };
 
   const initials = video.channelName
@@ -176,6 +188,10 @@ export function VideoCard({ video }: { video: VideoCardItem }) {
                     <ListPlus className="h-4 w-4" />
                     <span>Save to playlist...</span>
                   </DropdownMenuItem>
+                  <DropdownMenuItem onClick={handleOpenReportDialog}>
+                    <Flag className="h-4 w-4" />
+                    <span>Report video...</span>
+                  </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
             </div>
@@ -217,6 +233,12 @@ export function VideoCard({ video }: { video: VideoCardItem }) {
       <SaveToPlaylistDialog
         open={saveDialogOpen}
         onOpenChange={setSaveDialogOpen}
+        videoPublicId={video.publicId}
+        videoTitle={video.title}
+      />
+      <ReportVideoDialog
+        open={reportDialogOpen}
+        onOpenChange={setReportDialogOpen}
         videoPublicId={video.publicId}
         videoTitle={video.title}
       />

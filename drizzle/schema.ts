@@ -365,6 +365,113 @@ export const videoDailyMetrics = sqliteTable(
 
 export type VideoDailyMetric = typeof videoDailyMetrics.$inferSelect;
 
+export const REPORT_CATEGORIES = [
+  "spam_misleading",
+  "harassment_bullying",
+  "harmful_dangerous",
+  "copyright",
+  "inappropriate",
+  "other",
+] as const;
+
+export type ReportCategory = (typeof REPORT_CATEGORIES)[number];
+
+export const REPORT_STATUSES = [
+  "pending",
+  "reviewing",
+  "resolved",
+  "dismissed",
+] as const;
+
+export type ReportStatus = (typeof REPORT_STATUSES)[number];
+
+export const MODERATION_AUDIT_ACTIONS = [
+  "report_created",
+  "report_assigned",
+  "report_status_changed",
+  "report_resolved",
+  "report_dismissed",
+] as const;
+
+export type ModerationAuditAction = (typeof MODERATION_AUDIT_ACTIONS)[number];
+
+/**
+ * User-submitted content reports against videos, retaining immutable video snapshots
+ * and nullable foreign keys so moderation trails survive video or account deletion.
+ */
+export const videoReports = sqliteTable(
+  "video_reports",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    publicId: text("publicId").notNull(),
+    videoId: integer("videoId").references(() => videos.id, { onDelete: "set null" }),
+    videoPublicId: text("videoPublicId").notNull(),
+    videoTitleSnapshot: text("videoTitleSnapshot").notNull(),
+    videoOwnerUserId: integer("videoOwnerUserId").references(() => users.id, { onDelete: "set null" }),
+    reporterUserId: integer("reporterUserId").references(() => users.id, { onDelete: "set null" }),
+    category: text("category", { enum: REPORT_CATEGORIES }).notNull(),
+    description: text("description"),
+    status: text("status", { enum: REPORT_STATUSES }).default("pending").notNull(),
+    assignedModeratorId: integer("assignedModeratorId").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    reviewedByUserId: integer("reviewedByUserId").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    resolutionNote: text("resolutionNote"),
+    reviewedAt: integer("reviewedAt", { mode: "timestamp_ms" }),
+    resolvedAt: integer("resolvedAt", { mode: "timestamp_ms" }),
+    createdAt: integer("createdAt", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updatedAt: integer("updatedAt", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date())
+      .$onUpdateFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("video_reports_public_id_idx").on(table.publicId),
+    index("video_reports_status_created_idx").on(table.status, table.createdAt),
+    index("video_reports_video_created_idx").on(table.videoId, table.createdAt),
+    index("video_reports_reporter_created_idx").on(table.reporterUserId, table.createdAt),
+    index("video_reports_assignee_status_idx").on(table.assignedModeratorId, table.status),
+    uniqueIndex("video_reports_active_user_video_idx")
+      .on(table.videoId, table.reporterUserId)
+      .where(
+        sql`${table.videoId} IS NOT NULL AND ${table.reporterUserId} IS NOT NULL AND ${table.status} IN ('pending', 'reviewing')`
+      ),
+  ]
+);
+
+export type VideoReport = typeof videoReports.$inferSelect;
+
+/**
+ * Append-only moderation audit trail recording report creation, claims, and resolutions.
+ */
+export const moderationAuditLogs = sqliteTable(
+  "moderation_audit_logs",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    reportId: integer("reportId").references(() => videoReports.id, { onDelete: "set null" }),
+    reportPublicId: text("reportPublicId").notNull(),
+    videoId: integer("videoId").references(() => videos.id, { onDelete: "set null" }),
+    actorUserId: integer("actorUserId").references(() => users.id, { onDelete: "set null" }),
+    action: text("action", { enum: MODERATION_AUDIT_ACTIONS }).notNull(),
+    fromStatus: text("fromStatus", { enum: REPORT_STATUSES }),
+    toStatus: text("toStatus", { enum: REPORT_STATUSES }).notNull(),
+    note: text("note"),
+    createdAt: integer("createdAt", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    index("moderation_audit_logs_report_created_idx").on(table.reportId, table.createdAt),
+    index("moderation_audit_logs_actor_created_idx").on(table.actorUserId, table.createdAt),
+  ]
+);
+
+export type ModerationAuditLog = typeof moderationAuditLogs.$inferSelect;
+
 export const usersRelations = relations(users, ({ one, many }) => ({
   channel: one(channels, { fields: [users.id], references: [channels.userId] }),
   videos: many(videos),

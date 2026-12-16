@@ -2,6 +2,7 @@ import { useAuth } from "@/_core/hooks/useAuth";
 import { AIStatusBanner } from "@/components/common/AIStatusBanner";
 import { EmptyState } from "@/components/common/EmptyState";
 import { SaveToPlaylistDialog } from "@/components/video/SaveToPlaylistDialog";
+import { ReportVideoDialog } from "@/components/video/ReportVideoDialog";
 import { SubscribeButton } from "@/components/video/SubscribeButton";
 import { VideoComments } from "@/components/video/VideoComments";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -21,6 +22,7 @@ import {
   Clock,
   Eye,
   EyeOff,
+  Flag,
   Globe,
   LayoutDashboard,
   ListPlus,
@@ -46,6 +48,7 @@ export default function WatchPage() {
   const countedForRef = useRef<string | null>(null);
   const [liveViews, setLiveViews] = useState<number | null>(null);
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
+  const [reportDialogOpen, setReportDialogOpen] = useState(false);
 
   const videoQuery = trpc.video.getById.useQuery(
     { publicId },
@@ -243,6 +246,15 @@ export default function WatchPage() {
     setSaveDialogOpen(true);
   };
 
+  const handleOpenReportDialog = () => {
+    if (!isAuthenticated) {
+      toast.info("Sign in to report videos.");
+      setLocation("/auth");
+      return;
+    }
+    setReportDialogOpen(true);
+  };
+
   if (videoQuery.isLoading) {
     return (
       <div className="space-y-4">
@@ -420,6 +432,18 @@ export default function WatchPage() {
                     <Share2 className="h-4 w-4" />
                     Share
                   </Button>
+                  {!video.isOwner && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={handleOpenReportDialog}
+                      className="gap-1.5 rounded-full"
+                    >
+                      <Flag className="h-4 w-4" />
+                      Report
+                    </Button>
+                  )}
                   {video.isOwner && (
                     <Button asChild variant="secondary" size="sm" className="gap-1.5 rounded-full">
                       <Link href="/studio">
@@ -582,6 +606,12 @@ export default function WatchPage() {
       <SaveToPlaylistDialog
         open={saveDialogOpen}
         onOpenChange={setSaveDialogOpen}
+        videoPublicId={video.publicId}
+        videoTitle={video.title}
+      />
+      <ReportVideoDialog
+        open={reportDialogOpen}
+        onOpenChange={setReportDialogOpen}
         videoPublicId={video.publicId}
         videoTitle={video.title}
       />
