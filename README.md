@@ -1,57 +1,121 @@
 # MyTube
 
-MyTube is a modern full-stack video-sharing platform built with React, TypeScript, Vite, Express, tRPC, and SQLite (via Drizzle ORM), featuring an integrated distraction-free **Study Mode** for YouTube playlists.
+Full-stack video-sharing, distraction-free study, creator analytics, content moderation, and AI video intelligence platform built with React 19, TypeScript, Vite, Node.js, Express, tRPC 11, SQLite, and Drizzle ORM.
 
-## Features (Phase 2)
+## Features
 
-- **Modern Responsive App Shell**: Collapsible sidebar, mobile drawer, sticky search bar with suggestions, theme toggle (Light/Dark), notifications popover, and profile menu.
-- **Full Route Architecture**: Home (`/`), Watch (`/watch/:id`), Explore & Trending (`/explore`), Search (`/search`), Channel (`/channel/:handle`), Upload (`/upload`), Playlists & Watch Later (`/playlists`), History (`/history`), Subscriptions (`/subscriptions`), Study Mode (`/study`), Creator Studio (`/studio`), Admin (`/admin`), Settings (`/settings`), and Auth (`/auth`).
-- **Preserved Study Mode (`/study`)**: Distraction-free YouTube playlist player with URL parsing, custom playback controls, lesson scanning, completion tracking, progress percentage, resume last lesson, and `localStorage` persistence under `focustube.library.v1`.
-- **SQLite + Drizzle ORM Foundation**: Zero-setup local SQLite storage (`./data/mytube.db` via `better-sqlite3`) with automatic migration execution and default category seeding on startup.
-- **Environment-Based AI Foundation**: Provider abstraction supporting `OPENAI_API_KEY`, `GEMINI_API_KEY`, and optional `MANUS_API_KEY`, with graceful unconfigured fallbacks and zero keys exposed to the client.
+### Core Video Platform (Phases 2–3)
+- **Authentication & Sessions**: Local email/password authentication (`scrypt`) with HMAC-signed (`jose`) `HttpOnly` session cookies, profile editing, and password updates (`/auth`, `/settings`).
+- **Creator Channels & Studio**: Channel handles (`/channel/:handle`), channel banner/avatar uploads, Creator Studio video management (`/studio`), and per-video analytics (`/studio/videos/:id`).
+- **Video Upload & Streaming**: Direct chunked/multipart upload (`/upload`), thumbnail upload, visibility controls (`public`, `unlisted`, `private`), HTTP byte-range streaming (`Range`), and category feeds (`/`, `/explore`).
+- **Engagement & Library**: Likes, threaded comments, subscriptions feed (`/subscriptions`), Watch Later (`/watch-later`), Watch History with resume-position tracking (`/history`), and Playlists (`/playlists`, `/playlists/:id`) with playlist autoplay on `/watch/:id`.
+- **Search**: Global keyword search across public videos (`/search?q=...`) and full-text transcript segments (`/search?q=...&scope=transcripts`) backed by SQLite FTS5.
 
-## Requirements
+### Trust, Safety & Moderation (Phase 4)
+- **Content Reporting (Stage C3)**: Authenticated and public video report submission from watch pages and video cards without altering live visibility automatically.
+- **Moderator Dashboard (Stage C4)**: Role-gated `/admin` moderation queue supporting report claiming, resolving, dismissing, explicit video blocking/unblocking, pagination, and persistent moderation audit logs.
 
-- **Node.js** 20.19+ or 22.12+ (tested on Node 24)
-- **pnpm** 10.18.0 (via Corepack or standalone install)
+### AI Video Intelligence (Phase 5 Stages 1, 2A–2C, 5.1–5.2)
+- **Transcript & WebVTT Captions**: Creator-managed WebVTT (`.vtt`), SubRip (`.srt`), and plain-text transcripts in Creator Studio with timestamp normalization, transcript versioning, and `<track kind="captions">` playback on `/watch/:id`.
+- **Consent-Gated AI Processing**: Explicit per-video external AI consent (`externalAiConsent`) required before sending transcript text to configured AI providers; revoking consent or replacing a transcript invalidates/cancels active jobs.
+- **Persistent SQLite AI Job Queue**: Background job worker (`server/aiJobWorker.ts`) generating schema-validated **Summaries**, **Timestamped Chapters**, and **Learning Notes** with hierarchical map-reduce chunking.
+- **Ask AI About This Video**: Ephemeral multi-turn transcript-grounded Q&A panel on `/watch/:id` (up to 4 prior turns in-session, never persisted), server-verified quote citations, duration-bounded timestamp links, `evidenceState` classification (`supported`, `conflicting`, `insufficient`), response caching, transcript-version conflict resets, and creator/consent `askAiEnabled` gating.
 
-## Local Setup
+### Preserved Study Mode
+- **Distraction-Free Study Mode (`/study`)**: Original YouTube-playlist study workspace preserved without behavioral changes, persisting study state under `localStorage` key `focustube.library.v1`.
 
-1. Clone and install dependencies:
-   ```bash
-   git clone https://github.com/SohanKumarB/MyTube.git
-   cd MyTube
-   corepack pnpm install --frozen-lockfile
-   ```
-2. Optional environment configuration:
-   ```bash
-   cp .env.example .env
-   ```
-   By default, MyTube stores its SQLite database at `./data/mytube.db` and runs without requiring any external database server or AI API key.
-3. Run the development server:
-   ```bash
-   corepack pnpm dev
-   ```
-   Open `http://localhost:3000`.
+## Tech Stack
 
-## Useful Commands
-
-| Command | Purpose |
+| Layer | Technology |
 | --- | --- |
-| `pnpm dev` | Run Express + Vite development server on port 3000 |
-| `pnpm build` | Build frontend (`dist/public/`) and backend (`dist/index.js`) |
-| `pnpm start` | Run the production server |
-| `pnpm check` | Run TypeScript typechecking (`tsc --noEmit`) |
-| `pnpm test` | Run Vitest unit & integration tests |
-| `pnpm db:generate` | Generate Drizzle SQLite migrations |
-| `pnpm db:migrate` | Apply Drizzle migrations to SQLite |
+| Frontend | React 19, TypeScript, Vite 7, Tailwind CSS 4, Radix UI / shadcn/ui, Wouter |
+| Backend | Node.js, Express 4, tRPC 11, SuperJSON, Zod 4 |
+| Database | SQLite (`better-sqlite3` with WAL & FTS5) + Drizzle ORM (`drizzle-kit`) |
+| AI Providers | OpenAI (`OPENAI_API_KEY`), Gemini (`GEMINI_API_KEY`), legacy Manus config |
+| Testing | Vitest 2 |
 
-## Production Configuration & Security Notes
+## Requirements & Setup (Windows 11 / Linux / macOS)
 
-- **Strong `JWT_SECRET` required in production**: When `NODE_ENV=production`, server startup refuses missing, weak, low-entropy, or placeholder secrets such as `.env.example`'s default (`change-me-to-a-long-random-secret`). Generate a random secret of at least 32 characters (e.g. `openssl rand -hex 32`) in `JWT_SECRET` (or `MANUS_JWT_SECRET`).
-- **HTTPS required for production session cookies**: Production deployments set session cookies with `HttpOnly`, `Secure`, and `SameSite=None`, so browsers require HTTPS (terminated by TLS or a reverse proxy). Local HTTP development (`localhost` / `127.0.0.1` / `[::1]` with `NODE_ENV !== "production"`) continues to work over `http://localhost:3000`.
-- **`TRUST_PROXY` reverse-proxy guidance**: Keep `TRUST_PROXY=false` (default) when directly exposed. When running behind a trusted reverse proxy (such as Nginx, Caddy, or a platform ingress) that sets `X-Forwarded-For` and `X-Forwarded-Proto`, set `TRUST_PROXY=1` or `TRUST_PROXY=loopback`. Unsupported values including `TRUST_PROXY=true` are rejected and safely disabled (`false`) to prevent unrestricted header spoofing.
+- **Node.js**: `20.19+` or `22.12+` (Docker image uses `node:22-bookworm-slim`)
+- **pnpm**: `10.18.0` (declared in `package.json` `packageManager`)
 
-## License
+Install dependencies:
 
-MIT
+```powershell
+corepack enable
+pnpm install
+```
+
+Configure environment variables by creating `.env` from `.env.example`:
+
+| Variable | Purpose | Notes |
+| --- | --- | --- |
+| `PORT` | HTTP server port | Defaults to `3000` |
+| `TRUST_PROXY` | Express proxy hops | Set to `1` behind a single reverse proxy (Nginx/Caddy/Fly/Render) |
+| `DATABASE_URL` | SQLite database file path | Defaults to `./data/mytube.db` |
+| `MEDIA_STORAGE_DIR` | Uploaded video/image storage directory | Defaults to `./storage/media` |
+| `MAX_VIDEO_UPLOAD_MB` | Maximum uploaded video size in MB | Defaults to `500` |
+| `MAX_IMAGE_UPLOAD_MB` | Maximum thumbnail/avatar size in MB | Defaults to `5` |
+| `JWT_SECRET` | Secret for signing session cookies | **Required** in production (`NODE_ENV=production`) |
+| `OPENAI_API_KEY` / `OPENAI_MODEL` | Optional OpenAI provider credentials | Default model: `gpt-4o-mini` |
+| `GEMINI_API_KEY` / `GEMINI_MODEL` | Optional Gemini provider credentials | Default model: `gemini-2.5-flash` |
+| `BUILT_IN_FORGE_API_URL` / `BUILT_IN_FORGE_API_KEY` | Optional legacy Manus AI provider credentials | Alias fallback for Manus integration |
+
+Run Drizzle migrations and start the development server:
+
+```powershell
+pnpm db:migrate
+pnpm dev
+```
+
+Open `http://localhost:3000`.
+
+## Scripts
+
+| Command | Description |
+| --- | --- |
+| `pnpm dev` | Run Express + Vite development server with watch mode |
+| `pnpm check` | Type-check frontend and backend (`tsc --noEmit`) |
+| `pnpm test` | Run the full Vitest suite (`vitest run`) |
+| `pnpm build` | Build frontend (`vite build`) and bundle backend (`esbuild`) into `dist/` |
+| `pnpm start` | Start the compiled production server (`node dist/index.js`) |
+| `pnpm db:generate` | Generate a Drizzle migration from schema changes |
+| `pnpm db:migrate` | Apply pending SQLite migrations (`drizzle/0000`–`0010`) |
+
+On Windows PowerShell where execution policy blocks `pnpm.ps1`, invoke `pnpm.cmd`, `npm.cmd run check`, `npm.cmd test`, and `npm.cmd run build`.
+
+## Database & Migrations
+
+SQLite schema lives in `drizzle/schema.ts` with SQL migrations in `drizzle/`:
+- `0000`–`0005`: Users, sessions, channels, videos, categories, likes, comments, subscriptions, playlists, watch later, watch history, creator analytics.
+- `0006`–`0007`: Video reporting (`video_reports`), moderation audit log, and moderation status/blocking extensions.
+- `0008`: Transcript tables (`video_transcripts`, `video_transcript_segments`) and external AI consent records.
+- `0009`–`0010`: AI artifacts (`video_ai_artifacts`), persistent AI job queue (`video_ai_jobs`), and SQLite FTS5 segment/transcript search indexes (`0010_segment_fts.sql`).
+
+## Project Structure
+
+```text
+client/src/
+  components/         UI, layout, studio, admin moderation, and WatchPage AI components
+  lib/                Client state controllers (playback, history sync, study library, AI parsers, search)
+  pages/              App routes (Home, Explore, Watch, Search, Studio, Admin, History, Playlists, Study, Auth, Settings)
+server/
+  _core/              Express entry, session cookies, rate limiting, and AI provider clients
+  routers/            tRPC routers (auth, admin, channel, video, engagement, comment, subscription, playlist, watchLater, history, analytics, report, transcript, ai, categories)
+  *.ts                SQLite DB helpers, persistent AI job worker, Ask AI service, and Vitest integration tests
+drizzle/              Drizzle SQLite schema, migrations 0000–0010, and snapshots
+```
+
+## Production & Deployment Checklist
+
+1. Provide a strong random `JWT_SECRET` (minimum 32 characters recommended) and `NODE_ENV=production`.
+2. Persist both `DATABASE_URL` (directory containing SQLite DB + `-wal`/`-shm` files) and `MEDIA_STORAGE_DIR` on durable volume storage.
+3. Run behind HTTPS termination and set `TRUST_PROXY=1` when behind one reverse proxy so client IP rate limiting and secure cookies behave accurately.
+4. Configure `OPENAI_API_KEY` or `GEMINI_API_KEY` if creators will run AI Summaries, Chapters, Learning Notes, or Ask AI.
+5. Build with `pnpm build` (or `docker build`) and run `pnpm start` (`CMD ["node", "dist/index.js"]`). Note that server startup runs Drizzle migrations cleanly at boot.
+
+## Known Limitations
+
+- **No Automatic Speech-to-Text / FFmpeg**: Transcripts require creator-supplied `.vtt`, `.srt`, or pasted text; uploaded videos are not automatically transcribed locally.
+- **External AI Key Dependency**: Without `OPENAI_API_KEY`, `GEMINI_API_KEY`, or legacy Manus credentials configured in `.env`, AI artifact generation and live Ask AI requests remain unavailable while transcript upload, WebVTT captions, and SQLite FTS5 transcript search continue operating normally.
+- **Study Mode Persistence**: `/study` stores playlist libraries in browser `localStorage` (`focustube.library.v1`) rather than server-side user accounts.

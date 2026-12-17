@@ -1,17 +1,24 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { Router } from "wouter";
 import { AiChaptersCard } from "../components/ai/AiChaptersCard";
 import { AiLearningNotesTab } from "../components/ai/AiLearningNotesTab";
 import { AiSummaryTab } from "../components/ai/AiSummaryTab";
+import { AskVideoAiPanel } from "../components/ai/AskVideoAiPanel";
+import { trpc } from "./trpc";
 
 (globalThis as typeof globalThis & { React?: typeof React }).React = React;
 import { reconcilePaginatedPage } from "./pagination";
 import {
+  MAX_ASK_AI_HISTORY_TURNS,
   WATCH_AI_POLL_INTERVAL_MS,
   applyAskAiError,
   applyAskAiSuccess,
   applyTranscriptSearchError,
+  buildAskAiRequestHistory,
+  clearAskAiConversation,
   createInitialTranscriptSearchState,
   findActiveChapterIndex,
   invalidateWatchAiCaches,
@@ -21,6 +28,7 @@ import {
   resolveWatchAiPollInterval,
   seekWatchVideoElement,
   switchAskAiVideo,
+  syncAskAiTranscriptVersion,
 } from "./watchIntelligence";
 import { WatchHistorySyncController } from "./watchHistorySync";
 import { WatchPlayerController } from "./watchPlayerController";
@@ -157,6 +165,14 @@ describe("watchIntelligence & WatchPage AI components", () => {
         isAuthenticated: true,
       })
     ).toBe("ask");
+    expect(
+      pickDefaultIntelligenceTab({
+        availableArtifactTypes: [],
+        hasTranscript: true,
+        isAuthenticated: true,
+        askAiEnabled: false,
+      })
+    ).toBe("summary");
 
     expect(isValidAskAiQuestion(" ")).toBe(false);
     expect(isValidAskAiQuestion("a")).toBe(false);
@@ -315,7 +331,10 @@ describe("watchIntelligence & WatchPage AI components", () => {
     expect(state).toEqual({
       activeVideoId: "vid-B",
       question: "",
+      turns: [],
       result: null,
+      transcriptVersion: null,
+      staleClearedNotice: false,
       errorMsg: null,
     });
 
@@ -399,5 +418,135 @@ describe("watchIntelligence & WatchPage AI components", () => {
     expect(retried.shouldResetToFirstPage).toBe(false);
     expect(retried.items).toHaveLength(3);
     expect(retried.items.map((h) => h.cueIndex)).toEqual([0, 1, 2]);
+  });
+
+  it("manages Phase 5.2 bounded ephemeral Q&A history, evidence states, transcript version changes, and conflict resets", () => {
+    let state = switchAskAiVideo("vid-1", 1);
+
+    // Build 5 sequential turns and ensure outgoing request history is capped at MAX_ASK_AI_HISTORY_TURNS (4)
+    for (let i = 1; i <= 5; i += 1) {
+      state = applyAskAiSuccess(state, "vid-1", {
+        question: `Question ${i}`,
+        answer: `Answer ${i}`,
+        insufficientContext: i === 2,
+        evidenceState: i === 2 ? "insufficient" : i === 3 ? "conflicting" : "supported",
+        cached: i === 5,
+        citations:
+          i === 2
+            ? []
+            : [{ startSeconds: i * 10, quote: `Verified transcript quote ${i}` }],
+        provider: "openai",
+        model: "gpt-4o-mini",
+        transcriptVersion: 1,
+      });
+    }
+
+    expect(state.turns).toHaveLength(5);
+    expect(state.result?.cached).toBe(true);
+    expect(state.turns[1].evidenceState).toBe("insufficient");
+    expect(state.turns[1].insufficientContext).toBe(true);
+    expect(state.turns[2].evidenceState).toBe("conflicting");
+    expect(state.turns[2].insufficientContext).toBe(false);
+
+    const requestHistory = buildAskAiRequestHistory(state.turns);
+    expect(requestHistory).toHaveLength(MAX_ASK_AI_HISTORY_TURNS);
+    expect(requestHistory.map((item) => item.question)).toEqual([
+      "Question 2",
+      "Question 3",
+      "Question 4",
+      "Question 5",
+    ]);
+
+    // Ordinary non-conflict errors preserve existing conversation turns
+    const afterNormalError = applyAskAiError(state, "vid-1", "Temporary network timeout");
+    expect(afterNormalError.turns).toHaveLength(5);
+    expect(afterNormalError.errorMsg).toBe("Temporary network timeout");
+    expect(afterNormalError.staleClearedNotice).toBe(false);
+
+    // CONFLICT error resets stale turns cleanly
+    const afterConflictError = applyAskAiError(state, "vid-1", "Transcript changed", {
+      resetTurnsOnConflict: true,
+    });
+    expect(afterConflictError.turns).toEqual([]);
+    expect(afterConflictError.result).toBeNull();
+    expect(afterConflictError.staleClearedNotice).toBe(true);
+
+    // Transcript version bump clears active thread and notifies user
+    const versionBumped = syncAskAiTranscriptVersion(state, 2);
+    expect(versionBumped.turns).toEqual([]);
+    expect(versionBumped.transcriptVersion).toBe(2);
+    expect(versionBumped.staleClearedNotice).toBe(true);
+
+    // Clearing manually resets conversation cleanly
+    const cleared = clearAskAiConversation(state);
+    expect(cleared.turns).toEqual([]);
+    expect(cleared.result).toBeNull();
+    expect(cleared.staleClearedNotice).toBe(false);
+    expect(cleared.errorMsg).toBeNull();
+  });
+
+  it("renders AskVideoAiPanel gating states for askAiEnabled, owner Studio CTA, unconfigured AI, and unauthenticated users", () => {
+    const queryClient = new QueryClient();
+    const trpcClient = trpc.createClient({ links: [] });
+    const renderPanel = (props: React.ComponentProps<typeof AskVideoAiPanel>) =>
+      renderToStaticMarkup(
+        React.createElement(
+          Router,
+          { ssrPath: "/watch/vid-1" },
+          React.createElement(
+            trpc.Provider,
+            { client: trpcClient, queryClient },
+            React.createElement(
+              QueryClientProvider,
+              { client: queryClient },
+              React.createElement(AskVideoAiPanel, props)
+            )
+          )
+        )
+      );
+
+    const viewerDisabled = renderPanel({
+      videoPublicId: "vid-1",
+      videoStatus: "ready",
+      hasTranscript: true,
+      aiConfigured: true,
+      askAiEnabled: false,
+      isOwner: false,
+      isAuthenticated: true,
+    });
+    expect(viewerDisabled).toContain("Ask AI disabled by creator");
+    expect(viewerDisabled).not.toContain("Manage in Studio");
+
+    const ownerDisabled = renderPanel({
+      videoPublicId: "vid-1",
+      videoStatus: "ready",
+      hasTranscript: true,
+      aiConfigured: true,
+      askAiEnabled: false,
+      isOwner: true,
+      isAuthenticated: true,
+    });
+    expect(ownerDisabled).toContain("Ask AI disabled by creator");
+    expect(ownerDisabled).toContain("Manage in Studio");
+
+    const unconfigured = renderPanel({
+      videoPublicId: "vid-1",
+      videoStatus: "ready",
+      hasTranscript: true,
+      aiConfigured: false,
+      askAiEnabled: true,
+      isAuthenticated: true,
+    });
+    expect(unconfigured).toContain("Ask AI unavailable");
+
+    const signedOut = renderPanel({
+      videoPublicId: "vid-1",
+      videoStatus: "ready",
+      hasTranscript: true,
+      aiConfigured: true,
+      askAiEnabled: true,
+      isAuthenticated: false,
+    });
+    expect(signedOut).toContain("Sign in to ask AI about this video");
   });
 });

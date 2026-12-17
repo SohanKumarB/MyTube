@@ -72,15 +72,24 @@ export function findActiveChapterIndex(
   return activeIdx;
 }
 
+export const MAX_ASK_AI_HISTORY_TURNS = 4;
+export const MAX_ASK_AI_HISTORY_QUESTION_CHARS = 300;
+export const MAX_ASK_AI_HISTORY_ANSWER_CHARS = 800;
+
+export type AskAiEvidenceState = "supported" | "insufficient" | "conflicting";
+
 export function pickDefaultIntelligenceTab(options: {
   availableArtifactTypes: ReadonlyArray<AiArtifactType>;
   hasTranscript: boolean;
   isAuthenticated: boolean;
+  askAiEnabled?: boolean;
 }): WatchIntelligenceTab {
   if (options.availableArtifactTypes.includes("summary")) return "summary";
   if (options.availableArtifactTypes.includes("chapters")) return "chapters";
   if (options.availableArtifactTypes.includes("learning_notes")) return "notes";
-  if (options.hasTranscript && options.isAuthenticated) return "ask";
+  if (options.hasTranscript && options.isAuthenticated && options.askAiEnabled !== false) {
+    return "ask";
+  }
   return "summary";
 }
 
@@ -114,17 +123,26 @@ export async function invalidateWatchAiCaches(
 export interface AskAiUiResult {
   question: string;
   answer: string;
+  evidenceState: AskAiEvidenceState;
   insufficientContext: boolean;
   citations: Array<{ startSeconds: number | null; quote: string }>;
   provider: string;
   model: string;
   transcriptVersion: number;
+  cached?: boolean;
 }
+
+export type AskAiUiResultInput = Omit<AskAiUiResult, "evidenceState"> & {
+  evidenceState?: AskAiEvidenceState;
+};
 
 export interface AskAiPanelState {
   activeVideoId: string;
   question: string;
+  turns: AskAiUiResult[];
   result: AskAiUiResult | null;
+  transcriptVersion: number | null;
+  staleClearedNotice: boolean;
   errorMsg: string | null;
 }
 
@@ -135,37 +153,123 @@ export function isCurrentAskAiVideo(
   return Boolean(activeVideoId) && Boolean(requestVideoId) && activeVideoId === requestVideoId;
 }
 
-export function switchAskAiVideo(nextVideoId: string): AskAiPanelState {
+export function switchAskAiVideo(
+  nextVideoId: string,
+  transcriptVersion: number | null = null
+): AskAiPanelState {
   return {
     activeVideoId: nextVideoId,
     question: "",
+    turns: [],
     result: null,
+    transcriptVersion,
+    staleClearedNotice: false,
     errorMsg: null,
   };
+}
+
+export function syncAskAiTranscriptVersion(
+  state: AskAiPanelState,
+  nextTranscriptVersion: number | null
+): AskAiPanelState {
+  if (nextTranscriptVersion === null) {
+    return state;
+  }
+  if (state.transcriptVersion === null) {
+    return {
+      ...state,
+      transcriptVersion: nextTranscriptVersion,
+    };
+  }
+  if (state.transcriptVersion === nextTranscriptVersion) {
+    return state;
+  }
+  return {
+    ...state,
+    turns: [],
+    result: null,
+    transcriptVersion: nextTranscriptVersion,
+    staleClearedNotice: state.turns.length > 0,
+    errorMsg: null,
+  };
+}
+
+export function clearAskAiConversation(state: AskAiPanelState): AskAiPanelState {
+  return {
+    ...state,
+    turns: [],
+    result: null,
+    staleClearedNotice: false,
+    errorMsg: null,
+  };
+}
+
+export function buildAskAiRequestHistory(
+  turns: readonly AskAiUiResult[]
+): Array<{ question: string; answer: string }> {
+  if (!Array.isArray(turns) || turns.length === 0) {
+    return [];
+  }
+  return turns.slice(-MAX_ASK_AI_HISTORY_TURNS).map((turn) => ({
+    question: turn.question.trim().slice(0, MAX_ASK_AI_HISTORY_QUESTION_CHARS),
+    answer: turn.answer.trim().slice(0, MAX_ASK_AI_HISTORY_ANSWER_CHARS),
+  }));
 }
 
 export function applyAskAiSuccess(
   state: AskAiPanelState,
   requestVideoId: string,
-  nextResult: AskAiUiResult
+  nextResult: AskAiUiResultInput
 ): AskAiPanelState {
   if (!isCurrentAskAiVideo(state.activeVideoId, requestVideoId)) {
     return state;
   }
+
+  const normalizedState: AskAiEvidenceState =
+    nextResult.evidenceState ?? (nextResult.insufficientContext ? "insufficient" : "supported");
+  const normalizedResult: AskAiUiResult = {
+    ...nextResult,
+    evidenceState: normalizedState,
+    insufficientContext: normalizedState === "insufficient" ? true : nextResult.insufficientContext,
+  };
+
+  // Reset older turns automatically if backend moved to a newer transcriptVersion.
+  const baseTurns =
+    state.transcriptVersion !== null &&
+    state.transcriptVersion !== normalizedResult.transcriptVersion
+      ? []
+      : state.turns;
+
+  const updatedTurns = [...baseTurns, normalizedResult].slice(-8);
+
   return {
     ...state,
+    question: "",
+    turns: updatedTurns,
+    result: normalizedResult,
+    transcriptVersion: normalizedResult.transcriptVersion,
+    staleClearedNotice: false,
     errorMsg: null,
-    result: nextResult,
   };
 }
 
 export function applyAskAiError(
   state: AskAiPanelState,
   requestVideoId: string,
-  nextErrorMsg: string
+  nextErrorMsg: string,
+  options?: { resetTurnsOnConflict?: boolean }
 ): AskAiPanelState {
   if (!isCurrentAskAiVideo(state.activeVideoId, requestVideoId)) {
     return state;
+  }
+  if (options?.resetTurnsOnConflict) {
+    return {
+      ...state,
+      turns: [],
+      result: null,
+      staleClearedNotice: true,
+      errorMsg: nextErrorMsg,
+    };
   }
   return {
     ...state,

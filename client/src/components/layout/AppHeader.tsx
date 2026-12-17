@@ -222,6 +222,8 @@ export function AppHeader({ onToggleDesktopSidebar, onOpenMobileSidebar }: AppHe
             <Search className="pointer-events-none absolute left-3.5 h-4 w-4 text-muted-foreground" />
             <input
               ref={searchInputRef}
+              id="header-search-input"
+              name="q"
               type="search"
               maxLength={MAX_GLOBAL_SEARCH_QUERY_LENGTH}
               value={searchValue}
@@ -332,7 +334,7 @@ export function AppHeader({ onToggleDesktopSidebar, onOpenMobileSidebar }: AppHe
       {/* Right Actions */}
       <div className="flex items-center gap-1 sm:gap-2 shrink-0">
         <Button asChild variant="outline" size="sm" className="gap-1.5 rounded-full">
-          <Link href="/upload">
+          <Link href="/upload" aria-label="Upload video">
             <Upload className="h-4 w-4" />
             <span className="hidden sm:inline">Upload</span>
           </Link>

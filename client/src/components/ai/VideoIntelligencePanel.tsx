@@ -105,6 +105,7 @@ export function VideoIntelligencePanel({
         availableArtifactTypes: data.artifacts.map((a) => a.artifactType),
         hasTranscript: data.hasTranscript,
         isAuthenticated,
+        askAiEnabled: data.askAiEnabled,
       })
     );
   }, [data, isAuthenticated, tabInitializedForVideo]);
@@ -344,6 +345,9 @@ export function VideoIntelligencePanel({
                 videoStatus={videoStatus}
                 hasTranscript={data.hasTranscript}
                 aiConfigured={data.aiConfigured}
+                askAiEnabled={data.askAiEnabled}
+                isOwner={data.isOwner}
+                currentTranscriptVersion={data.currentTranscriptVersion}
                 isAuthenticated={isAuthenticated}
                 onSeekSeconds={onSeekSeconds}
                 onConflictRefresh={handleRefreshCaches}

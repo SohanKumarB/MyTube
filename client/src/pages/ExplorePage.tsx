@@ -5,7 +5,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { formatRelativeDate } from "@/lib/format";
 import { trpc } from "@/lib/trpc";
 import { cn } from "@/lib/utils";
-import { Compass, Flame } from "lucide-react";
+import { AlertCircle, Compass, Flame } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useLocation, useSearch } from "wouter";
 
@@ -106,6 +106,14 @@ export default function ExplorePage() {
 
       {feedQuery.isLoading ? (
         <VideoGridSkeleton count={6} />
+      ) : feedQuery.isError ? (
+        <EmptyState
+          icon={AlertCircle}
+          title="Could not load explore feed"
+          description={feedQuery.error?.message || "Something went wrong while fetching videos."}
+          primaryAction={{ label: "Try Again", onClick: () => void feedQuery.refetch() }}
+          secondaryAction={{ label: "Browse Home", href: "/" }}
+        />
       ) : videos.length > 0 ? (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {videos.map((video) => (

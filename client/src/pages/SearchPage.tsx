@@ -77,6 +77,8 @@ export default function SearchPage() {
         <div className="relative flex-1 max-w-xl">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <Input
+            id="search-page-input"
+            name="q"
             value={term}
             onChange={(e) => setTerm(e.target.value)}
             maxLength={MAX_GLOBAL_SEARCH_QUERY_LENGTH}

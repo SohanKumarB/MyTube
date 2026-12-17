@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { formatRelativeDate } from "@/lib/format";
 import { mergeUniqueByKey } from "@/lib/pagination";
 import { trpc } from "@/lib/trpc";
-import { PlaySquare } from "lucide-react";
+import { AlertCircle, PlaySquare } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link } from "wouter";
 
@@ -117,6 +117,24 @@ export default function SubscriptionsPage() {
 
       {isInitialLoading ? (
         <VideoGridSkeleton count={6} />
+      ) : channelsQuery.isError || (feedQuery.isError && videos.length === 0) ? (
+        <EmptyState
+          icon={AlertCircle}
+          title="Could not load subscriptions"
+          description={
+            channelsQuery.error?.message ||
+            feedQuery.error?.message ||
+            "Something went wrong while loading your subscription feed."
+          }
+          primaryAction={{
+            label: "Try Again",
+            onClick: () => {
+              if (channelsQuery.isError) void channelsQuery.refetch();
+              if (feedQuery.isError) void feedQuery.refetch();
+            },
+          }}
+          secondaryAction={{ label: "Explore Videos", href: "/explore" }}
+        />
       ) : subscribedChannels.length === 0 ? (
         <EmptyState
           icon={PlaySquare}
@@ -154,6 +172,21 @@ export default function SubscriptionsPage() {
               />
             ))}
           </div>
+
+          {feedQuery.isError && videos.length > 0 && (
+            <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-center text-sm text-destructive sm:flex-row">
+              <span>{feedQuery.error?.message || "Failed to load more videos."}</span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => void feedQuery.refetch()}
+                disabled={feedQuery.isFetching}
+              >
+                Retry
+              </Button>
+            </div>
+          )}
 
           {hasMore && nextOffset !== null && (
             <div className="flex justify-center">

@@ -285,6 +285,8 @@ export function VideoTranscriptPanel({
               <div className="relative flex-1 min-w-[200px]">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
                 <Input
+                  id="watch-transcript-search-input"
+                  name="transcriptQuery"
                   value={searchInput}
                   onChange={(e) => {
                     const nextVal = e.target.value;
@@ -332,9 +334,12 @@ export function VideoTranscriptPanel({
               <div className="relative">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
                 <Input
+                  id="watch-transcript-filter-input"
+                  name="transcriptFilter"
                   value={searchInput}
                   onChange={(e) => setSearchInput(e.target.value)}
                   placeholder="Filter transcript cues..."
+                  aria-label="Filter transcript cues"
                   className="h-8 pl-8 text-xs"
                 />
               </div>
