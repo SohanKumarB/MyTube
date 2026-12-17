@@ -16,6 +16,7 @@ import {
 import { setAIProvidersForTesting, type AIProvider } from "./_core/ai";
 import type { TrpcContext } from "./_core/context";
 import { clearRateLimits } from "./_core/rateLimit";
+import { clearAskAiCacheForTesting } from "./askAiService";
 import { processNextQueuedAiJob, startAiJobWorker, stopAiJobWorker } from "./aiJobWorker";
 import {
   closeDb,
@@ -128,6 +129,7 @@ describe("Phase 5 Stage 2B — AI Intelligence APIs", () => {
     await stopAiJobWorker();
     setAIProvidersForTesting(null);
     clearRateLimits();
+    clearAskAiCacheForTesting();
     closeDb();
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();

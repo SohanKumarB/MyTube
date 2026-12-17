@@ -350,15 +350,46 @@ export function normalizeAndValidateChapters(
   return normalized;
 }
 
+const RESERVED_PROMPT_TAGS: ReadonlyArray<{ tag: string; token: string }> = [
+  { tag: "untrusted_transcript_data", token: "transcript_tag_removed" },
+  { tag: "untrusted_user_question", token: "question_tag_removed" },
+  { tag: "untrusted_conversation_history", token: "history_tag_removed" },
+  { tag: "untrusted_ai_artifacts", token: "artifact_tag_removed" },
+];
+
+function sanitizePromptDelimiter(content: string): string {
+  let clean = content;
+  for (const { tag, token } of RESERVED_PROMPT_TAGS) {
+    const openCloseRegex = new RegExp(`<\\s*\\/?\\s*${tag}\\s*>`, "gi");
+    clean = clean.replace(openCloseRegex, `[${token}]`);
+  }
+  return clean.trim();
+}
+
 /**
- * Escapes data delimiters so malicious captions cannot break out of untrusted-data framing.
+ * Escapes all reserved prompt data delimiters so malicious inputs cannot break out
+ * of untrusted-data framing or spoof sibling blocks.
  */
 export function wrapUntrustedTranscript(content: string): string {
-  const sanitized = content
-    .replace(/<\s*\/?\s*untrusted_transcript_data\s*>/gi, "[transcript_tag_removed]")
-    .trim();
+  const sanitized = sanitizePromptDelimiter(content);
   return `<untrusted_transcript_data>\n${sanitized}\n</untrusted_transcript_data>`;
 }
+
+export const ASK_AI_EVIDENCE_STATES = ["supported", "insufficient", "conflicting"] as const;
+export type AskAiEvidenceState = (typeof ASK_AI_EVIDENCE_STATES)[number];
+
+export const ASK_AI_MAX_HISTORY_TURNS = 4;
+export const ASK_AI_MAX_HISTORY_QUESTION_CHARS = 300;
+export const ASK_AI_MAX_HISTORY_ANSWER_CHARS = 800;
+
+export const askAiHistoryTurnSchema = z.object({
+  question: z.string().trim().min(1).max(ASK_AI_MAX_HISTORY_QUESTION_CHARS),
+  answer: z.string().trim().min(1).max(ASK_AI_MAX_HISTORY_ANSWER_CHARS),
+});
+
+export type AskAiHistoryTurn = z.infer<typeof askAiHistoryTurnSchema>;
+
+export const askAiHistorySchema = z.array(askAiHistoryTurnSchema).max(ASK_AI_MAX_HISTORY_TURNS);
 
 export const askAiCitationSchema = z.object({
   startSeconds: z.number().finite().nonnegative().nullable(),
@@ -370,16 +401,31 @@ export type AskAiCitation = z.infer<typeof askAiCitationSchema>;
 export const askAiResponseSchema = z.object({
   answer: z.string().trim().min(1).max(2000),
   insufficientContext: z.boolean(),
+  evidenceState: z.enum(ASK_AI_EVIDENCE_STATES).optional(),
   citations: z.array(askAiCitationSchema).max(6),
 });
 
 export type AskAiResponsePayload = z.infer<typeof askAiResponseSchema>;
 
 export function wrapUntrustedQuestion(question: string): string {
-  const sanitized = question
-    .replace(/<\s*\/?\s*untrusted_user_question\s*>/gi, "[question_tag_removed]")
-    .trim();
+  const sanitized = sanitizePromptDelimiter(question);
   return `<untrusted_user_question>\n${sanitized}\n</untrusted_user_question>`;
+}
+
+export function wrapUntrustedHistory(turns: readonly AskAiHistoryTurn[]): string {
+  const formatted = turns
+    .map((turn, idx) => {
+      const q = sanitizePromptDelimiter(turn.question);
+      const a = sanitizePromptDelimiter(turn.answer);
+      return `Turn ${idx + 1} Viewer Question: ${q}\nTurn ${idx + 1} Previous Answer: ${a}`;
+    })
+    .join("\n\n");
+  return `<untrusted_conversation_history>\n${formatted}\n</untrusted_conversation_history>`;
+}
+
+export function wrapUntrustedArtifacts(content: string): string {
+  const sanitized = sanitizePromptDelimiter(content);
+  return `<untrusted_ai_artifacts>\n${sanitized}\n</untrusted_ai_artifacts>`;
 }
 
 /**

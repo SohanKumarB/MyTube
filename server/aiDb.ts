@@ -144,6 +144,7 @@ export interface VideoIntelligenceApiResponse {
   videoPublicId: string;
   isOwner: boolean;
   aiConfigured: boolean;
+  askAiEnabled: boolean;
   hasTranscript: boolean;
   hasTimestamps: boolean;
   currentTranscriptVersion: number | null;
@@ -1493,10 +1494,16 @@ export async function getVideoIntelligenceForApi(
     }));
   }
 
+  const aiConfigured = getAIStatus().configured;
+  const askAiEnabled = Boolean(
+    accessible.status === "ready" && transcript && consentActive && aiConfigured
+  );
+
   return {
     videoPublicId: accessible.publicId,
     isOwner,
-    aiConfigured: getAIStatus().configured,
+    aiConfigured,
+    askAiEnabled,
     hasTranscript: Boolean(transcript),
     hasTimestamps: Boolean(transcript?.hasTimestamps),
     currentTranscriptVersion: transcript?.version ?? null,

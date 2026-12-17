@@ -13,6 +13,7 @@ import {
   searchSingleVideoTranscriptCues,
 } from "../aiDb";
 import { triggerAiJobWorkerDrain } from "../aiJobWorker";
+import { askAiHistorySchema } from "../aiArtifactSchemas";
 import { AskAiProviderError, askVideoWithAi } from "../askAiService";
 import { TranscriptDbError } from "../transcriptDb";
 
@@ -266,6 +267,8 @@ export const aiRouter = router({
           .trim()
           .min(2, "Question must be at least 2 characters.")
           .max(500, "Question cannot exceed 500 characters."),
+        history: askAiHistorySchema.optional(),
+        expectedTranscriptVersion: z.number().int().positive().optional(),
         preferredProvider: preferredProviderSchema,
       })
     )
@@ -297,6 +300,8 @@ export const aiRouter = router({
         return await askVideoWithAi(ctx.user, {
           videoPublicId: input.publicId,
           question: input.question,
+          history: input.history,
+          expectedTranscriptVersion: input.expectedTranscriptVersion,
           preferredProvider: input.preferredProvider,
         });
       } catch (error) {
