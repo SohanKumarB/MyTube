@@ -1,5 +1,5 @@
 import { useAuth } from "@/_core/hooks/useAuth";
-import { AIStatusBanner } from "@/components/common/AIStatusBanner";
+import { VideoIntelligencePanel } from "@/components/ai/VideoIntelligencePanel";
 import { EmptyState } from "@/components/common/EmptyState";
 import { SaveToPlaylistDialog } from "@/components/video/SaveToPlaylistDialog";
 import { ReportVideoDialog } from "@/components/video/ReportVideoDialog";
@@ -17,6 +17,7 @@ import { PlaybackTelemetryController } from "@/lib/playbackHeartbeat";
 import { parseResumeParam } from "@/lib/playbackPrefs";
 import { trpc } from "@/lib/trpc";
 import { WatchHistorySyncController } from "@/lib/watchHistorySync";
+import { seekWatchVideoElement } from "@/lib/watchIntelligence";
 import { WatchPlayerController } from "@/lib/watchPlayerController";
 import { formatDuration } from "@/lib/youtube";
 import {
@@ -53,6 +54,7 @@ export default function WatchPage() {
   const publicId = params.id ?? "";
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [liveViews, setLiveViews] = useState<number | null>(null);
+  const [currentPlaybackSeconds, setCurrentPlaybackSeconds] = useState(0);
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const [reportDialogOpen, setReportDialogOpen] = useState(false);
   const [captionsEnabled, setCaptionsEnabled] = useState(false);
@@ -192,6 +194,7 @@ export default function WatchPage() {
     playerControllerRef.current?.setVideo(publicId || null);
     telemetryRef.current?.setVideo(publicId || null);
     setLiveViews(null);
+    setCurrentPlaybackSeconds(0);
   }, [publicId]);
 
   useEffect(() => {
@@ -244,6 +247,20 @@ export default function WatchPage() {
       isAuthenticated,
       force,
     });
+  };
+
+  const handleSeekSeconds = (secs: number) => {
+    const el = videoRef.current;
+    const readyState = el ? el.readyState : 0;
+    const res = seekWatchVideoElement(el, secs, (clampedSeconds) => {
+      if (publicId) {
+        playerControllerRef.current?.recordManualSeek(publicId, clampedSeconds, readyState);
+      }
+      syncHistoryProgress(false);
+    });
+    if (res.sought && res.clampedSeconds !== null) {
+      setCurrentPlaybackSeconds(Math.floor(res.clampedSeconds));
+    }
   };
 
   const handleFirstPlay = () => {
@@ -428,8 +445,13 @@ export default function WatchPage() {
               onLoadedMetadata={handleLoadedMetadata}
               onTimeUpdate={() => {
                 const activeId = videoQuery.data?.publicId;
+                const el = videoRef.current;
                 if (!activeId) return;
-                playerControllerRef.current?.observeTimeUpdate(activeId, videoRef.current);
+                playerControllerRef.current?.observeTimeUpdate(activeId, el);
+                if (el && Number.isFinite(el.currentTime) && el.currentTime >= 0) {
+                  const nextSec = Math.floor(el.currentTime);
+                  setCurrentPlaybackSeconds((prev) => (prev === nextSec ? prev : nextSec));
+                }
               }}
               onPlay={handleFirstPlay}
               onPlaying={() => {
@@ -600,25 +622,27 @@ export default function WatchPage() {
             </CardContent>
           </Card>
 
+          <VideoIntelligencePanel
+            videoPublicId={video.publicId}
+            videoStatus={video.status}
+            videoLoaded={Boolean(videoQuery.data)}
+            isAuthenticated={isAuthenticated}
+            currentSeconds={currentPlaybackSeconds}
+            onSeekSeconds={handleSeekSeconds}
+          />
+
           <VideoTranscriptPanel
+            videoPublicId={video.publicId}
             isLoading={transcriptQuery.isLoading}
             isError={transcriptQuery.isError}
             errorMessage={transcriptQuery.error?.message}
             exists={Boolean(transcriptQuery.data?.exists)}
             transcript={transcriptQuery.data?.transcript ?? null}
             segments={transcriptQuery.data?.segments ?? []}
-            onSeekSeconds={(secs) => {
-              const el = videoRef.current;
-              if (!el) return;
-              const maxSecs = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : secs;
-              el.currentTime = Math.max(0, Math.min(secs, maxSecs));
-              syncHistoryProgress(false);
-            }}
+            onSeekSeconds={handleSeekSeconds}
           />
 
           <VideoComments publicId={video.publicId} />
-
-          <AIStatusBanner />
         </div>
 
         {/* Up Next Rail */}

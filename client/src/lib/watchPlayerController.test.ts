@@ -356,4 +356,131 @@ describe("WatchPlayerController + WatchHistorySyncController integrated lifecycl
       })
     ).toBeNull();
   });
+
+  it("protects manual chapter/citation seeks before and after metadata load without breaking initial ?t= resume", () => {
+    const writes: Array<{ id: string; progress: number; isInitial: boolean }> = [];
+    const historySync = new WatchHistorySyncController({
+      throttleMs: 12_000,
+      onSync: (id, progress, meta) => writes.push({ id, progress, isInitial: meta.isInitial }),
+    });
+    const controller = new WatchPlayerController({
+      historySync,
+      loadPrefs: () => ({ defaultSpeed: "1.25", autoplayNext: false }),
+    });
+
+    // 1. Control: initial ?t=60 with no manual seek -> seeks to 60 on metadata load
+    const elControl = createFakeVideoElement({ readyState: 0, duration: 200, currentTime: 0 });
+    controller.setVideo("vid-control");
+    controller.syncLifecycle({
+      activeRoutePublicId: "vid-control",
+      video: { publicId: "vid-control", durationSeconds: 200 },
+      videoEl: elControl,
+      isAuthenticated: true,
+      requestedResumeSeconds: 60,
+      playlistPublicId: "",
+      autoplayOnLoad: false,
+    });
+    elControl.readyState = 1;
+    const controlMeta = controller.applyPlayerSettingsFromMetadata({
+      activeRoutePublicId: "vid-control",
+      video: { publicId: "vid-control", durationSeconds: 200 },
+      videoEl: elControl,
+      requestedResumeSeconds: 60,
+      playlistPublicId: "",
+      autoplayOnLoad: false,
+    });
+    expect(controlMeta.seekedTo).toBe(60);
+    expect(elControl.currentTime).toBe(60);
+
+    // 2. Manual seek earlier than ?t=60 before metadata loads (readyState === 0)
+    const elEarly = createFakeVideoElement({ readyState: 0, duration: 200, currentTime: 0 });
+    controller.setVideo("vid-early");
+    controller.syncLifecycle({
+      activeRoutePublicId: "vid-early",
+      video: { publicId: "vid-early", durationSeconds: 200 },
+      videoEl: elEarly,
+      isAuthenticated: true,
+      requestedResumeSeconds: 60,
+      playlistPublicId: "",
+      autoplayOnLoad: false,
+    });
+    // User clicks chapter at 10s while readyState === 0 (browser might ignore pre-metadata currentTime)
+    controller.recordManualSeek("vid-early", 10, 0);
+    elEarly.currentTime = 0; // simulate browser resetting currentTime until metadata loads
+    elEarly.readyState = 1;
+    const earlyMeta = controller.applyPlayerSettingsFromMetadata({
+      activeRoutePublicId: "vid-early",
+      video: { publicId: "vid-early", durationSeconds: 200 },
+      videoEl: elEarly,
+      requestedResumeSeconds: 60,
+      playlistPublicId: "",
+      autoplayOnLoad: false,
+    });
+    expect(earlyMeta.appliedSpeed).toBe(true);
+    expect(earlyMeta.seekedTo).toBe(10);
+    expect(elEarly.currentTime).toBe(10);
+    expect(elEarly.playbackRate).toBe(1.25);
+
+    // 3. Manual seek later than ?t=45 before metadata loads (readyState === 0)
+    const elLate = createFakeVideoElement({ readyState: 0, duration: 200, currentTime: 0 });
+    controller.setVideo("vid-late");
+    controller.syncLifecycle({
+      activeRoutePublicId: "vid-late",
+      video: { publicId: "vid-late", durationSeconds: 200 },
+      videoEl: elLate,
+      isAuthenticated: true,
+      requestedResumeSeconds: 45,
+      playlistPublicId: "",
+      autoplayOnLoad: false,
+    });
+    controller.recordManualSeek("vid-late", 95, 0);
+    elLate.readyState = 1;
+    const lateMeta = controller.applyPlayerSettingsFromMetadata({
+      activeRoutePublicId: "vid-late",
+      video: { publicId: "vid-late", durationSeconds: 200 },
+      videoEl: elLate,
+      requestedResumeSeconds: 45,
+      playlistPublicId: "",
+      autoplayOnLoad: false,
+    });
+    expect(lateMeta.seekedTo).toBe(95);
+    expect(elLate.currentTime).toBe(95);
+
+    // 4. Manual seek after metadata loads preserves position across subsequent syncLifecycle calls
+    const elAfter = createFakeVideoElement({ readyState: 1, duration: 200, currentTime: 0 });
+    controller.setVideo("vid-after");
+    controller.syncLifecycle({
+      activeRoutePublicId: "vid-after",
+      video: { publicId: "vid-after", durationSeconds: 200 },
+      videoEl: elAfter,
+      isAuthenticated: true,
+      requestedResumeSeconds: 50,
+      playlistPublicId: "",
+      autoplayOnLoad: false,
+    });
+    expect(elAfter.currentTime).toBe(50);
+
+    // User jumps manually backward to 15s and syncs progress
+    elAfter.currentTime = 15;
+    controller.recordManualSeek("vid-after", 15, elAfter.readyState);
+    vi.advanceTimersByTime(13_000);
+    controller.syncPlaybackProgress({
+      activeRoutePublicId: "vid-after",
+      video: { publicId: "vid-after", durationSeconds: 200 },
+      videoEl: elAfter,
+      isAuthenticated: true,
+    });
+    controller.syncLifecycle({
+      activeRoutePublicId: "vid-after",
+      video: { publicId: "vid-after", durationSeconds: 200 },
+      videoEl: elAfter,
+      isAuthenticated: true,
+      requestedResumeSeconds: 50,
+      playlistPublicId: "",
+      autoplayOnLoad: false,
+    });
+    expect(elAfter.currentTime).toBe(15);
+    expect(writes[writes.length - 1]).toEqual({ id: "vid-after", progress: 15, isInitial: false });
+    historySync.dispose();
+  });
 });

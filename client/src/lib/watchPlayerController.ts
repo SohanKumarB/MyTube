@@ -46,6 +46,8 @@ export class WatchPlayerController {
   // Tracks ONLY genuine playback observed from the video element (never seeded by URL ?t=).
   private hasPlaybackAdvanced = false;
   private actualPlaybackSeconds = 0;
+  private manualSeekForPublicId: string | null = null;
+  private pendingPreMetadataSeekSeconds: number | null = null;
 
   private readonly historySync: WatchHistorySyncController;
   private readonly loadPrefs: () => PlaybackPrefs;
@@ -69,7 +71,34 @@ export class WatchPlayerController {
     this.countedViewForPublicId = null;
     this.hasPlaybackAdvanced = false;
     this.actualPlaybackSeconds = 0;
+    this.manualSeekForPublicId = null;
+    this.pendingPreMetadataSeekSeconds = null;
     this.historySync.setVideo(publicId);
+  }
+
+  /**
+   * Records an explicit user seek (chapter, citation, or transcript jump) so a delayed
+   * initial ?t= resume on loadedmetadata cannot override the user's chosen timestamp.
+   */
+  recordManualSeek(publicId: string, soughtSeconds: number, readyState = 1): void {
+    if (!publicId || typeof soughtSeconds !== "number" || !Number.isFinite(soughtSeconds)) {
+      return;
+    }
+    if (this.currentPublicId !== publicId) {
+      this.setVideo(publicId);
+    }
+
+    const cleanSeconds = Math.max(0, soughtSeconds);
+    this.manualSeekForPublicId = publicId;
+    this.pendingPreMetadataSeekSeconds = readyState < 1 ? cleanSeconds : null;
+
+    const wholeSeconds = Math.floor(cleanSeconds);
+    if (wholeSeconds > 0) {
+      this.hasPlaybackAdvanced = true;
+      if (wholeSeconds > this.actualPlaybackSeconds) {
+        this.actualPlaybackSeconds = wholeSeconds;
+      }
+    }
   }
 
   hasPlaybackProgressed(): boolean {
@@ -144,16 +173,34 @@ export class WatchPlayerController {
         videoEl.readyState >= 1 && Number.isFinite(videoEl.duration) && videoEl.duration > 0
           ? videoEl.duration
           : video.durationSeconds;
-      const safeResume = resolveSafeResumeTime(requestedResumeSeconds, effectiveDuration);
-      const playbackIsAhead =
-        this.hasPlaybackAdvanced && safeResume !== null && this.actualPlaybackSeconds >= safeResume;
 
-      if (safeResume !== null && !playbackIsAhead) {
-        try {
-          videoEl.currentTime = safeResume;
-          seekedTo = safeResume;
-        } catch {
-          // Ignore seek errors before browser considers stream seekable
+      if (this.manualSeekForPublicId === video.publicId) {
+        if (this.pendingPreMetadataSeekSeconds !== null && videoEl.readyState >= 1) {
+          const maxSecs =
+            Number.isFinite(effectiveDuration) && effectiveDuration > 0
+              ? effectiveDuration
+              : this.pendingPreMetadataSeekSeconds;
+          const clampedManual = Math.max(0, Math.min(this.pendingPreMetadataSeekSeconds, maxSecs));
+          this.pendingPreMetadataSeekSeconds = null;
+          try {
+            videoEl.currentTime = clampedManual;
+            seekedTo = clampedManual;
+          } catch {
+            // Ignore seek errors before browser considers stream seekable
+          }
+        }
+      } else {
+        const safeResume = resolveSafeResumeTime(requestedResumeSeconds, effectiveDuration);
+        const playbackIsAhead =
+          this.hasPlaybackAdvanced && safeResume !== null && this.actualPlaybackSeconds >= safeResume;
+
+        if (safeResume !== null && !playbackIsAhead) {
+          try {
+            videoEl.currentTime = safeResume;
+            seekedTo = safeResume;
+          } catch {
+            // Ignore seek errors before browser considers stream seekable
+          }
         }
       }
     }

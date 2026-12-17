@@ -1,6 +1,7 @@
 import { useAuth } from "@/_core/hooks/useAuth";
 import { AIStatusBanner } from "@/components/common/AIStatusBanner";
 import { EmptyState } from "@/components/common/EmptyState";
+import { StudioTranscriptSearchPanel } from "@/components/studio/StudioTranscriptSearchPanel";
 import { TranscriptManagerDialog } from "@/components/studio/TranscriptManagerDialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { PageHeader } from "@/components/common/PageHeader";
@@ -32,6 +33,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { formatRelativeDate } from "@/lib/format";
 import { uploadBinaryWithProgress } from "@/lib/mediaUpload";
+import { invalidateStudioVideoLifecycleCaches } from "@/lib/studioAi";
 import { trpc } from "@/lib/trpc";
 import { formatDuration } from "@/lib/youtube";
 import {
@@ -44,6 +46,7 @@ import {
   LoaderCircle,
   Lock,
   Pencil,
+  Sparkles,
   Subtitles,
   Trash2,
   Upload,
@@ -56,6 +59,12 @@ import { toast } from "sonner";
 const LazyCreatorAnalyticsTab = lazy(() =>
   import("@/components/analytics/CreatorAnalyticsTab").then((mod) => ({
     default: mod.CreatorAnalyticsTab,
+  }))
+);
+
+const LazyVideoAiStudioDialog = lazy(() =>
+  import("@/components/studio/VideoAiStudioDialog").then((mod) => ({
+    default: mod.VideoAiStudioDialog,
   }))
 );
 
@@ -87,9 +96,16 @@ export default function StudioPage() {
   const [editVisibility, setEditVisibility] = useState<"public" | "unlisted" | "private">("public");
   const [editCategoryId, setEditCategoryId] = useState<string>("");
   const [deletingVideo, setDeletingVideo] = useState<{ publicId: string; title: string } | null>(null);
-  const [transcriptVideo, setTranscriptVideo] = useState<{ publicId: string; title: string } | null>(
-    null
-  );
+  const [transcriptVideo, setTranscriptVideo] = useState<{
+    publicId: string;
+    title: string;
+    status: "ready" | "processing" | "blocked";
+  } | null>(null);
+  const [aiVideo, setAiVideo] = useState<{
+    publicId: string;
+    title: string;
+    status: "ready" | "processing" | "blocked";
+  } | null>(null);
   const [activeTab, setActiveTab] = useState<string>("content");
 
   // Channel form state
@@ -128,9 +144,23 @@ export default function StudioPage() {
     onError: (err) => toast.error(err.message),
   });
 
+  const invalidateVideoLifecycleFor = (publicId: string) =>
+    invalidateStudioVideoLifecycleCaches(
+      {
+        invalidateVideoListMine: () => utils.video.listMine.invalidate(),
+        invalidateVideoListFeed: () => utils.video.listFeed.invalidate(),
+        invalidateVideoById: (input) => utils.video.getById.invalidate(input),
+        invalidateIntelligence: (input) => utils.ai.getVideoIntelligence.invalidate(input),
+        invalidateTranscript: (input) => utils.transcript.get.invalidate(input),
+        invalidateMyTranscriptSearch: () => utils.ai.searchMyTranscripts.invalidate(),
+        invalidatePublicTranscriptSearch: () => utils.ai.searchTranscripts.invalidate(),
+      },
+      publicId
+    );
+
   const updateVideoMutation = trpc.video.update.useMutation({
-    onSuccess: async () => {
-      await Promise.all([utils.video.listMine.invalidate(), utils.video.listFeed.invalidate()]);
+    onSuccess: async (_data, variables) => {
+      await invalidateVideoLifecycleFor(variables.publicId);
       setEditingId(null);
       toast.success("Video updated");
     },
@@ -138,8 +168,8 @@ export default function StudioPage() {
   });
 
   const deleteVideoMutation = trpc.video.delete.useMutation({
-    onSuccess: async () => {
-      await Promise.all([utils.video.listMine.invalidate(), utils.video.listFeed.invalidate()]);
+    onSuccess: async (_data, variables) => {
+      await invalidateVideoLifecycleFor(variables.publicId);
       toast.success("Video deleted");
     },
     onError: (err) => toast.error(err.message),
@@ -251,9 +281,12 @@ export default function StudioPage() {
       </div>
 
       <Tabs value={activeTab} onValueChange={setActiveTab}>
-        <TabsList>
+        <TabsList className="flex-wrap h-auto">
           <TabsTrigger value="content" className="gap-1.5">
             <Film className="h-3.5 w-3.5" /> Videos ({myVideos.length})
+          </TabsTrigger>
+          <TabsTrigger value="ai" className="gap-1.5">
+            <Sparkles className="h-3.5 w-3.5" /> AI &amp; Transcripts
           </TabsTrigger>
           <TabsTrigger value="analytics" className="gap-1.5">
             <BarChart3 className="h-3.5 w-3.5" /> Analytics
@@ -339,12 +372,37 @@ export default function StudioPage() {
                           }
                           onClick={() => {
                             if (video.status === "blocked") return;
-                            setTranscriptVideo({ publicId: video.publicId, title: video.title });
+                            setTranscriptVideo({
+                              publicId: video.publicId,
+                              title: video.title,
+                              status: video.status,
+                            });
                           }}
                         >
                           <Subtitles
                             className={`h-4 w-4 ${video.hasCaptions ? "text-primary" : ""}`}
                           />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          aria-label={`Manage AI insights for ${video.title}`}
+                          disabled={video.status === "blocked"}
+                          title={
+                            video.status === "blocked"
+                              ? "Blocked videos cannot use AI tools"
+                              : "Manage AI summary, chapters, and learning notes"
+                          }
+                          onClick={() => {
+                            if (video.status === "blocked") return;
+                            setAiVideo({
+                              publicId: video.publicId,
+                              title: video.title,
+                              status: video.status,
+                            });
+                          }}
+                        >
+                          <Sparkles className="h-4 w-4 text-primary" />
                         </Button>
                         <Button
                           asChild
@@ -396,6 +454,15 @@ export default function StudioPage() {
               </Table>
             </Card>
           )}
+        </TabsContent>
+
+        <TabsContent value="ai" className="mt-4 space-y-4">
+          <StudioTranscriptSearchPanel
+            onOpenAiForVideo={(video) => {
+              if (video.status === "blocked") return;
+              setAiVideo(video);
+            }}
+          />
         </TabsContent>
 
         <TabsContent value="analytics" className="mt-4">
@@ -628,7 +695,33 @@ export default function StudioPage() {
         onOpenChange={(open) => !open && setTranscriptVideo(null)}
         videoPublicId={transcriptVideo?.publicId ?? ""}
         videoTitle={transcriptVideo?.title ?? ""}
+        onOpenAiStudio={
+          transcriptVideo
+            ? () => {
+                const target = transcriptVideo;
+                setTranscriptVideo(null);
+                setAiVideo(target);
+              }
+            : undefined
+        }
       />
+
+      {aiVideo && (
+        <Suspense fallback={null}>
+          <LazyVideoAiStudioDialog
+            open={Boolean(aiVideo)}
+            onOpenChange={(open) => !open && setAiVideo(null)}
+            videoPublicId={aiVideo.publicId}
+            videoTitle={aiVideo.title}
+            videoStatus={aiVideo.status}
+            onOpenTranscriptManager={() => {
+              const target = aiVideo;
+              setAiVideo(null);
+              setTranscriptVideo(target);
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

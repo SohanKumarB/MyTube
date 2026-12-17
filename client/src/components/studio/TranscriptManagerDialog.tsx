@@ -37,8 +37,9 @@ import {
   makeTranscriptDialogScopeKey,
   transcriptDialogReducer,
 } from "@/lib/transcriptDialogState";
+import { invalidateStudioAiCaches } from "@/lib/studioAi";
 import { trpc } from "@/lib/trpc";
-import { AlertCircle, CheckCircle2, FileText, LoaderCircle, ShieldCheck, Subtitles, Trash2, Upload } from "lucide-react";
+import { AlertCircle, CheckCircle2, FileText, LoaderCircle, ShieldCheck, Sparkles, Subtitles, Trash2, Upload } from "lucide-react";
 import { useEffect, useReducer, useRef, useState } from "react";
 import { toast } from "sonner";
 
@@ -76,6 +77,7 @@ export interface TranscriptManagerDialogProps {
   onOpenChange: (open: boolean) => void;
   videoPublicId: string;
   videoTitle: string;
+  onOpenAiStudio?: () => void;
 }
 
 export function TranscriptManagerDialog({
@@ -83,6 +85,7 @@ export function TranscriptManagerDialog({
   onOpenChange,
   videoPublicId,
   videoTitle,
+  onOpenAiStudio,
 }: TranscriptManagerDialogProps) {
   const utils = trpc.useUtils();
   const transcriptQuery = trpc.transcript.get.useQuery(
@@ -148,11 +151,18 @@ export function TranscriptManagerDialog({
   ]);
 
   const invalidateForVideo = async (targetPublicId: string) => {
-    await Promise.all([
-      utils.transcript.get.invalidate({ publicId: targetPublicId }),
-      utils.video.getById.invalidate({ publicId: targetPublicId }),
-      utils.video.listMine.invalidate(),
-    ]);
+    await invalidateStudioAiCaches(
+      {
+        invalidateTranscript: (input) => utils.transcript.get.invalidate(input),
+        invalidateVideoById: (input) => utils.video.getById.invalidate(input),
+        invalidateVideoListMine: () => utils.video.listMine.invalidate(),
+        invalidateIntelligence: (input) => utils.ai.getVideoIntelligence.invalidate(input),
+        invalidateVideoTranscriptSearch: (input) => utils.ai.searchVideoTranscript.invalidate(input),
+        invalidateMyTranscriptSearch: () => utils.ai.searchMyTranscripts.invalidate(),
+        invalidatePublicTranscriptSearch: () => utils.ai.searchTranscripts.invalidate(),
+      },
+      targetPublicId
+    );
   };
 
   const saveMutation = trpc.transcript.save.useMutation();
@@ -535,9 +545,11 @@ export function TranscriptManagerDialog({
                     Allow External AI Processing ({transcriptQuery.data?.disclosureVersion ?? "v1"})
                   </Label>
                   <p className="text-xs text-muted-foreground leading-relaxed">
-                    Optional. Grants permission for future AI features to send this video&apos;s
-                    transcript to a configured external AI provider (OpenAI, Gemini, or Manus),
-                    regardless of video visibility. You can revoke consent at any time.
+                    Optional ({transcriptQuery.data?.consentPurpose ?? "ai_video_intelligence"}).
+                    Grants permission for AI features to send this video&apos;s transcript to a
+                    configured external AI provider (OpenAI, Gemini, or Manus), regardless of
+                    video visibility. Revoking consent cancels active AI jobs and hides AI insights
+                    from viewers.
                   </p>
                   {existing?.externalAiConsentAt && (
                     <p className="text-[11px] text-muted-foreground">
@@ -563,6 +575,18 @@ export function TranscriptManagerDialog({
           )}
 
           <DialogFooter className="gap-2 sm:gap-0">
+            {existing && onOpenAiStudio && (
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={isBusy}
+                onClick={onOpenAiStudio}
+                className="gap-1.5 sm:mr-auto"
+              >
+                <Sparkles className="h-4 w-4 text-primary" />
+                Open AI Studio
+              </Button>
+            )}
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
               Close
             </Button>

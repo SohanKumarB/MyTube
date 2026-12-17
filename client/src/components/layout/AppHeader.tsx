@@ -12,6 +12,11 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useTheme } from "@/contexts/ThemeContext";
+import {
+  MAX_GLOBAL_SEARCH_QUERY_LENGTH,
+  buildHeaderSearchTarget,
+  resolveHeaderSearchInputSync,
+} from "@/lib/globalSearch";
 import { trpc } from "@/lib/trpc";
 import {
   Bell,
@@ -34,7 +39,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, useLocation } from "wouter";
+import { Link, useLocation, useSearch } from "wouter";
 import { BrandLogo } from "./BrandLogo";
 
 const SEARCH_HISTORY_KEY = "mytube.recent_searches.v1";
@@ -69,6 +74,8 @@ interface AppHeaderProps {
 
 export function AppHeader({ onToggleDesktopSidebar, onOpenMobileSidebar }: AppHeaderProps) {
   const [location, setLocation] = useLocation();
+  const search = useSearch();
+  const isSearchRoute = location === "/search" || location.startsWith("/search/");
   const { user, isAuthenticated, logout } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const [searchValue, setSearchValue] = useState("");
@@ -76,6 +83,7 @@ export function AppHeader({ onToggleDesktopSidebar, onOpenMobileSidebar }: AppHe
   const [recentSearches, setRecentSearches] = useState<string[]>(() => loadRecentSearches());
   const searchWrapRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const isSearchFocusedRef = useRef(false);
 
   const categoriesQuery = trpc.categories.list.useQuery(undefined, {
     staleTime: 60_000,
@@ -92,12 +100,18 @@ export function AppHeader({ onToggleDesktopSidebar, onOpenMobileSidebar }: AppHe
   });
 
   useEffect(() => {
-    if (location.startsWith("/search")) {
-      const params = new URLSearchParams(window.location.search);
-      const q = params.get("q") ?? "";
-      setSearchValue(q);
+    const isInputFocused =
+      isSearchFocusedRef.current ||
+      (typeof document !== "undefined" && document.activeElement === searchInputRef.current);
+    const sync = resolveHeaderSearchInputSync({
+      isSearchRoute,
+      currentSearch: search,
+      isInputFocused,
+    });
+    if (sync.shouldSync) {
+      setSearchValue(sync.nextValue);
     }
-  }, [location]);
+  }, [isSearchRoute, search]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -140,12 +154,18 @@ export function AppHeader({ onToggleDesktopSidebar, onOpenMobileSidebar }: AppHe
   const submitSearch = (query: string) => {
     const trimmed = query.trim();
     setSearchOpen(false);
-    if (!trimmed) {
-      setLocation("/search");
-      return;
+    isSearchFocusedRef.current = false;
+    searchInputRef.current?.blur();
+    if (trimmed) {
+      setRecentSearches(saveRecentSearch(trimmed));
     }
-    setRecentSearches(saveRecentSearch(trimmed));
-    setLocation(`/search?q=${encodeURIComponent(trimmed)}`);
+    setLocation(
+      buildHeaderSearchTarget({
+        query: trimmed,
+        isSearchRoute,
+        currentSearch: search,
+      })
+    );
   };
 
   const userInitials = (user?.name || user?.email || "M")
@@ -163,7 +183,7 @@ export function AppHeader({ onToggleDesktopSidebar, onOpenMobileSidebar }: AppHe
       .replace(/^-|-$/g, "");
 
   return (
-    <header className="sticky top-0 z-40 flex h-16 w-full items-center justify-between gap-3 border-b border-border bg-background/90 px-3 backdrop-blur-md sm:px-5">
+    <header className="sticky top-0 z-40 flex min-h-16 w-full flex-wrap items-center justify-between gap-2 border-b border-border bg-background/90 px-3 py-2 backdrop-blur-md sm:h-16 sm:flex-nowrap sm:gap-3 sm:px-5 sm:py-0">
       <div className="flex items-center gap-2 sm:gap-3 shrink-0">
         <Button
           variant="ghost"
@@ -187,7 +207,10 @@ export function AppHeader({ onToggleDesktopSidebar, onOpenMobileSidebar }: AppHe
       </div>
 
       {/* Search Bar with Suggestions */}
-      <div ref={searchWrapRef} className="relative flex-1 max-w-xl">
+      <div
+        ref={searchWrapRef}
+        className="relative order-last w-full min-w-0 sm:order-none sm:flex-1 sm:max-w-xl"
+      >
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -200,8 +223,15 @@ export function AppHeader({ onToggleDesktopSidebar, onOpenMobileSidebar }: AppHe
             <input
               ref={searchInputRef}
               type="search"
+              maxLength={MAX_GLOBAL_SEARCH_QUERY_LENGTH}
               value={searchValue}
-              onFocus={() => setSearchOpen(true)}
+              onFocus={() => {
+                isSearchFocusedRef.current = true;
+                setSearchOpen(true);
+              }}
+              onBlur={() => {
+                isSearchFocusedRef.current = false;
+              }}
               onChange={(e) => {
                 setSearchValue(e.target.value);
                 setSearchOpen(true);
@@ -300,7 +330,7 @@ export function AppHeader({ onToggleDesktopSidebar, onOpenMobileSidebar }: AppHe
       </div>
 
       {/* Right Actions */}
-      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+      <div className="flex items-center gap-1 sm:gap-2 shrink-0">
         <Button asChild variant="outline" size="sm" className="gap-1.5 rounded-full">
           <Link href="/upload">
             <Upload className="h-4 w-4" />
@@ -412,9 +442,9 @@ export function AppHeader({ onToggleDesktopSidebar, onOpenMobileSidebar }: AppHe
           </DropdownMenu>
         ) : (
           <Button asChild size="sm" className="rounded-full gap-1.5">
-            <Link href="/auth">
+            <Link href="/auth" aria-label="Sign in">
               <LogIn className="h-4 w-4" />
-              <span>Sign in</span>
+              <span className="hidden sm:inline">Sign in</span>
             </Link>
           </Button>
         )}
