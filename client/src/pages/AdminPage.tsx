@@ -58,11 +58,9 @@ export default function AdminPage() {
           description={
             isAuthenticated
               ? "Your current account does not have administrator privileges."
-              : "Sign in with an authorized administrator account to access platform moderation and system controls."
+              : "Administrator accounts can access platform moderation and system controls."
           }
-          primaryAction={
-            !isAuthenticated ? { label: "Sign In", href: "/auth" } : { label: "Back to Home", href: "/" }
-          }
+          primaryAction={{ label: "Back to Home", href: "/" }}
           secondaryAction={{ label: "Open Study Mode", href: "/study" }}
         />
       </div>

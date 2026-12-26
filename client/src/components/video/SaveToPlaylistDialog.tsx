@@ -1,7 +1,6 @@
 import { useAuth } from "@/_core/hooks/useAuth";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
-import {
+import { Checkbox } from "@/components/ui/checkbox";import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -22,7 +21,6 @@ import { submitSafely } from "@/lib/pagination";
 import { trpc } from "@/lib/trpc";
 import { Clock, Globe, LoaderCircle, Lock, Plus } from "lucide-react";
 import { useState } from "react";
-import { Link } from "wouter";
 import { toast } from "sonner";
 
 interface SaveToPlaylistDialogProps {
@@ -142,11 +140,8 @@ export function SaveToPlaylistDialog({
         </DialogHeader>
 
         {!isAuthenticated ? (
-          <div className="space-y-3 py-2 text-sm text-muted-foreground">
-            <p>Sign in to save videos to Watch Later or custom playlists.</p>
-            <Button asChild size="sm" onClick={() => onOpenChange(false)}>
-              <Link href="/auth">Sign In</Link>
-            </Button>
+          <div className="py-2 text-sm text-muted-foreground">
+            <p>Saving to Watch Later or custom playlists requires an account.</p>
           </div>
         ) : saveStateQuery.isLoading ? (
           <div className="flex items-center gap-2 py-6 text-sm text-muted-foreground">

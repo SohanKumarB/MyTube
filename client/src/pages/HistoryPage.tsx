@@ -159,9 +159,8 @@ export default function HistoryPage() {
       ) : !isAuthenticated ? (
         <EmptyState
           icon={History}
-          title="Sign in to view watch history"
+          title="Watch history requires an account"
           description="Your viewing history is private to your account and synced across sessions."
-          primaryAction={{ label: "Sign In", href: "/auth" }}
           secondaryAction={{ label: "Explore Videos", href: "/explore" }}
         />
       ) : (

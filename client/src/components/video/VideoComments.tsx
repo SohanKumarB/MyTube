@@ -402,11 +402,8 @@ export function VideoComments({ publicId }: { publicId: string }) {
             </div>
           </form>
         ) : (
-          <div className="flex items-center justify-between rounded-lg border border-border bg-muted/30 p-3 text-xs">
-            <span className="text-muted-foreground">Sign in to post comments and replies.</span>
-            <Button asChild size="sm" variant="outline">
-              <Link href="/auth">Sign In</Link>
-            </Button>
+          <div className="rounded-lg border border-border bg-muted/30 p-3 text-xs">
+            <span className="text-muted-foreground">Posting comments requires an account.</span>
           </div>
         )}
 

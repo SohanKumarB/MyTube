@@ -19,7 +19,6 @@ import { submitSafely } from "@/lib/pagination";
 import { trpc } from "@/lib/trpc";
 import { CheckCircle2, Flag, LoaderCircle } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Link } from "wouter";
 import { toast } from "sonner";
 
 export type ReportCategoryValue =
@@ -176,14 +175,9 @@ export function ReportVideoDialog({
         {!isAuthenticated ? (
           <div className="space-y-4 py-2 text-center">
             <p className="text-sm text-muted-foreground">
-              Sign in to submit a video report. Reports are reviewed by moderators and never expose
-              your identity to other viewers.
+              Submitting a video report requires an account. Reports are reviewed by moderators and
+              never expose your identity to other viewers.
             </p>
-            <Button asChild size="sm">
-              <Link href="/auth" onClick={() => onOpenChange(false)}>
-                Sign In
-              </Link>
-            </Button>
           </div>
         ) : statusQuery.isLoading ? (
           <div className="space-y-3 py-2">

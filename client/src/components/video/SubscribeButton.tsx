@@ -2,7 +2,6 @@ import { useAuth } from "@/_core/hooks/useAuth";
 import { Button } from "@/components/ui/button";
 import { trpc } from "@/lib/trpc";
 import { Bell, Check, LoaderCircle } from "lucide-react";
-import { useLocation } from "wouter";
 import { toast } from "sonner";
 
 interface SubscribeButtonProps {
@@ -16,7 +15,6 @@ export function SubscribeButton({
   showCount = false,
   size = "sm",
 }: SubscribeButtonProps) {
-  const [, setLocation] = useLocation();
   const { isAuthenticated } = useAuth();
   const utils = trpc.useUtils();
 
@@ -62,8 +60,7 @@ export function SubscribeButton({
 
   const handleClick = () => {
     if (!isAuthenticated) {
-      toast.info("Sign in to subscribe to channels.");
-      setLocation("/auth");
+      toast.info("Subscribing requires an account.");
       return;
     }
     if (isSubscribed) {

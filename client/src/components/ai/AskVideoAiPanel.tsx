@@ -23,7 +23,6 @@ import {
   CheckCircle2,
   Info,
   LoaderCircle,
-  LogIn,
   MessageSquareQuote,
   RotateCcw,
   Send,
@@ -202,18 +201,12 @@ export function AskVideoAiPanel({
     return (
       <div className="rounded-lg border border-dashed border-border p-4 space-y-3">
         <div className="space-y-1">
-          <p className="text-sm font-medium text-foreground">Sign in to ask AI about this video</p>
+          <p className="text-sm font-medium text-foreground">Asking AI requires an account</p>
           <p className="text-xs text-muted-foreground">
             Questions are answered directly from verified transcript excerpts and are never saved as
             chat history.
           </p>
         </div>
-        <Button asChild size="sm" variant="outline" className="gap-1.5">
-          <Link href="/auth">
-            <LogIn className="h-3.5 w-3.5" />
-            Sign In
-          </Link>
-        </Button>
       </div>
     );
   }

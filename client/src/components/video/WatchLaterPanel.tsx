@@ -91,9 +91,8 @@ export function WatchLaterPanel() {
     return (
       <EmptyState
         icon={Clock}
-        title="Sign in to access Watch Later"
+        title="Watch Later requires an account"
         description="Save videos from anywhere on MyTube to watch them later in your private queue."
-        primaryAction={{ label: "Sign In", href: "/auth" }}
         secondaryAction={{ label: "Explore Videos", href: "/explore" }}
       />
     );

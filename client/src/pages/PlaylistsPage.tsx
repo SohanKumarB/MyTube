@@ -131,9 +131,8 @@ export default function PlaylistsPage() {
           ) : !isAuthenticated ? (
             <EmptyState
               icon={ListVideo}
-              title="Sign in to manage playlists"
+              title="Playlists require an account"
               description="Create public or private video playlists synced to your MyTube account."
-              primaryAction={{ label: "Sign In", href: "/auth" }}
               secondaryAction={{ label: "Open Study Playlists", href: "/study" }}
             />
           ) : playlistsQuery.isError ? (
