@@ -32,9 +32,8 @@ export default function VideoPerformancePage() {
       <div className="mx-auto max-w-xl py-8">
         <EmptyState
           icon={Lock}
-          title="Sign in to view video analytics"
+          title="Video analytics require an account"
           description="Detailed video performance metrics are restricted to the authenticated creator."
-          primaryAction={{ label: "Sign In", href: "/auth" }}
           secondaryAction={{ label: "Back to Home", href: "/" }}
         />
       </div>

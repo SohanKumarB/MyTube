@@ -547,6 +547,6 @@ describe("watchIntelligence & WatchPage AI components", () => {
       askAiEnabled: true,
       isAuthenticated: false,
     });
-    expect(signedOut).toContain("Sign in to ask AI about this video");
+    expect(signedOut).toContain("Asking AI requires an account");
   });
 });

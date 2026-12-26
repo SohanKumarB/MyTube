@@ -120,7 +120,7 @@ export default function HomePage() {
                   categoriesQuery.data?.find((c) => c.slug === selectedCategory)?.name ?? selectedCategory
                 } yet`
           }
-          description="Sign in and upload your first video to publish it to the MyTube feed, or jump into Study Mode."
+          description="Upload your first video to publish it to the MyTube feed, or jump into Study Mode."
           primaryAction={{ label: "Upload a Video", href: "/upload" }}
           secondaryAction={{ label: "Launch Study Mode", href: "/study" }}
         />

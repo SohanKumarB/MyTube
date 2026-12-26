@@ -3,7 +3,6 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import AdminPage from "@/pages/AdminPage";
-import AuthPage from "@/pages/AuthPage";
 import ChannelPage from "@/pages/ChannelPage";
 import ExplorePage from "@/pages/ExplorePage";
 import HistoryPage from "@/pages/HistoryPage";
@@ -62,7 +61,6 @@ function Router() {
         </Route>
         <Route path="/admin" component={AdminPage} />
         <Route path="/settings" component={SettingsPage} />
-        <Route path="/auth" component={AuthPage} />
         <Route path="/404" component={NotFound} />
         <Route component={NotFound} />
       </Switch>

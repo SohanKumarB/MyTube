@@ -296,8 +296,7 @@ export default function WatchPage() {
 
   const handleToggleLike = () => {
     if (!isAuthenticated) {
-      toast.info("Sign in to like videos.");
-      setLocation("/auth");
+      toast.info("Liking videos requires an account.");
       return;
     }
     if (likeStateQuery.data?.isLiked) {
@@ -312,8 +311,7 @@ export default function WatchPage() {
 
   const handleToggleWatchLater = () => {
     if (!isAuthenticated) {
-      toast.info("Sign in to save videos to Watch Later.");
-      setLocation("/auth");
+      toast.info("Saving to Watch Later requires an account.");
       return;
     }
     if (inWatchLater) {
@@ -325,8 +323,7 @@ export default function WatchPage() {
 
   const handleOpenSaveDialog = () => {
     if (!isAuthenticated) {
-      toast.info("Sign in to save videos to playlists.");
-      setLocation("/auth");
+      toast.info("Saving to playlists requires an account.");
       return;
     }
     setSaveDialogOpen(true);
@@ -334,8 +331,7 @@ export default function WatchPage() {
 
   const handleOpenReportDialog = () => {
     if (!isAuthenticated) {
-      toast.info("Sign in to report videos.");
-      setLocation("/auth");
+      toast.info("Reporting videos requires an account.");
       return;
     }
     setReportDialogOpen(true);
@@ -391,7 +387,6 @@ export default function WatchPage() {
                 : "This video may have been deleted or the link is incorrect."
           }
           primaryAction={{ label: "Browse Home Feed", href: "/" }}
-          secondaryAction={isForbidden && !isUnavailable ? { label: "Sign In", href: "/auth" } : undefined}
         />
       </div>
     );

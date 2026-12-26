@@ -205,9 +205,8 @@ export default function StudioPage() {
       <div className="mx-auto max-w-xl py-8">
         <EmptyState
           icon={Lock}
-          title="Sign in to access Creator Studio"
+          title="Creator Studio requires an account"
           description="Manage your channel profile, uploaded videos, and visibility settings."
-          primaryAction={{ label: "Sign In", href: "/auth" }}
           secondaryAction={{ label: "Open Study Mode", href: "/study" }}
         />
       </div>

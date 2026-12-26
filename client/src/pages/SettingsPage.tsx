@@ -130,17 +130,13 @@ export default function SettingsPage() {
                   ? `${user.email ?? "No email"} · Role: ${user.role}${
                       myChannelQuery.data ? ` · @${myChannelQuery.data.handle}` : ""
                     }`
-                  : "Sign in to manage your channel, upload videos, and sync settings."}
+                  : "Channel management is available to creator accounts."}
               </p>
             </div>
           </div>
-          {isAuthenticated ? (
+          {isAuthenticated && (
             <Button asChild size="sm" variant="outline">
               <Link href="/studio">Manage Channel</Link>
-            </Button>
-          ) : (
-            <Button asChild size="sm">
-              <Link href="/auth">Sign In</Link>
             </Button>
           )}
         </CardContent>

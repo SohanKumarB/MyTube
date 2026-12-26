@@ -24,7 +24,6 @@ import {
   Compass,
   GraduationCap,
   LayoutDashboard,
-  LogIn,
   LogOut,
   Menu,
   Moon,
@@ -442,14 +441,7 @@ export function AppHeader({ onToggleDesktopSidebar, onOpenMobileSidebar }: AppHe
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
-        ) : (
-          <Button asChild size="sm" className="rounded-full gap-1.5">
-            <Link href="/auth" aria-label="Sign in">
-              <LogIn className="h-4 w-4" />
-              <span className="hidden sm:inline">Sign in</span>
-            </Link>
-          </Button>
-        )}
+        ) : null}
       </div>
     </header>
   );

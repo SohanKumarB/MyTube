@@ -110,7 +110,6 @@ export default function PlaylistDetailPage() {
               : "This playlist may have been deleted or the link is incorrect."
           }
           primaryAction={{ label: "Browse Playlists", href: "/playlists" }}
-          secondaryAction={isForbidden ? { label: "Sign In", href: "/auth" } : undefined}
         />
       </div>
     );

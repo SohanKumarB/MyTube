@@ -25,7 +25,7 @@ import {
   ThumbsUp,
 } from "lucide-react";
 import { useState } from "react";
-import { Link, useLocation } from "wouter";
+import { Link } from "wouter";
 import { toast } from "sonner";
 
 export interface VideoCardItem {
@@ -44,7 +44,6 @@ export interface VideoCardItem {
 
 export function VideoCard({ video }: { video: VideoCardItem }) {
   const { isAuthenticated } = useAuth();
-  const [, setLocation] = useLocation();
   const utils = trpc.useUtils();
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const [reportDialogOpen, setReportDialogOpen] = useState(false);
@@ -82,8 +81,7 @@ export function VideoCard({ video }: { video: VideoCardItem }) {
 
   const handleToggleWatchLater = () => {
     if (!isAuthenticated) {
-      toast.info("Sign in to save videos to Watch Later.");
-      setLocation("/auth");
+      toast.info("Saving to Watch Later requires an account.");
       return;
     }
     if (inWatchLater) {
@@ -95,8 +93,7 @@ export function VideoCard({ video }: { video: VideoCardItem }) {
 
   const handleOpenSaveDialog = () => {
     if (!isAuthenticated) {
-      toast.info("Sign in to save videos to playlists.");
-      setLocation("/auth");
+      toast.info("Saving to playlists requires an account.");
       return;
     }
     setSaveDialogOpen(true);
@@ -104,8 +101,7 @@ export function VideoCard({ video }: { video: VideoCardItem }) {
 
   const handleOpenReportDialog = () => {
     if (!isAuthenticated) {
-      toast.info("Sign in to report videos.");
-      setLocation("/auth");
+      toast.info("Reporting videos requires an account.");
       return;
     }
     setReportDialogOpen(true);

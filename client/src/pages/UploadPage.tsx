@@ -144,9 +144,8 @@ export default function UploadPage() {
       <div className="mx-auto max-w-xl py-8">
         <EmptyState
           icon={Lock}
-          title="Sign in to upload videos"
-          description="Create an account or sign in to upload videos, choose visibility, and manage your channel."
-          primaryAction={{ label: "Sign In", href: "/auth" }}
+          title="Uploads require an account"
+          description="Video uploads, visibility settings, and channel management are available to registered creator accounts."
           secondaryAction={{ label: "Open Study Mode", href: "/study" }}
         />
       </div>

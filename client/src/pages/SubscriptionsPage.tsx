@@ -68,9 +68,8 @@ export default function SubscriptionsPage() {
         />
         <EmptyState
           icon={PlaySquare}
-          title="Sign in to view your subscriptions"
+          title="Subscriptions require an account"
           description="Subscribe to creators to see their newest uploads in your personalized feed."
-          primaryAction={{ label: "Sign In", href: "/auth" }}
           secondaryAction={{ label: "Explore Videos", href: "/explore" }}
         />
       </div>
