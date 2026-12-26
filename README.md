@@ -1,121 +1,150 @@
-# MyTube
+# MyTube — Watch Videos. Learn Playlists. Stay Focused.
 
-Full-stack video-sharing, distraction-free study, creator analytics, content moderation, and AI video intelligence platform built with React 19, TypeScript, Vite, Node.js, Express, tRPC 11, SQLite, and Drizzle ORM.
+MyTube is a video website with a special **Study Mode**, built for people who
+learn by watching video playlists. It keeps the useful parts of watching
+videos online and removes everything that breaks your concentration.
 
-## Features
+> 📚 Developer documentation lives in [TECHNICAL.md](TECHNICAL.md).
+> 🚀 Deployment instructions live in [DEPLOY.md](DEPLOY.md).
 
-### Core Video Platform (Phases 2–3)
-- **Authentication & Sessions**: Local email/password authentication (`scrypt`) with HMAC-signed (`jose`) `HttpOnly` session cookies, profile editing, and password updates (`/auth`, `/settings`).
-- **Creator Channels & Studio**: Channel handles (`/channel/:handle`), channel banner/avatar uploads, Creator Studio video management (`/studio`), and per-video analytics (`/studio/videos/:id`).
-- **Video Upload & Streaming**: Direct chunked/multipart upload (`/upload`), thumbnail upload, visibility controls (`public`, `unlisted`, `private`), HTTP byte-range streaming (`Range`), and category feeds (`/`, `/explore`).
-- **Engagement & Library**: Likes, threaded comments, subscriptions feed (`/subscriptions`), Watch Later (`/watch-later`), Watch History with resume-position tracking (`/history`), and Playlists (`/playlists`, `/playlists/:id`) with playlist autoplay on `/watch/:id`.
-- **Search**: Global keyword search across public videos (`/search?q=...`) and full-text transcript segments (`/search?q=...&scope=transcripts`) backed by SQLite FTS5.
+---
 
-### Trust, Safety & Moderation (Phase 4)
-- **Content Reporting (Stage C3)**: Authenticated and public video report submission from watch pages and video cards without altering live visibility automatically.
-- **Moderator Dashboard (Stage C4)**: Role-gated `/admin` moderation queue supporting report claiming, resolving, dismissing, explicit video blocking/unblocking, pagination, and persistent moderation audit logs.
+## Why This Project Was Built (The Aim)
 
-### AI Video Intelligence (Phase 5 Stages 1, 2A–2C, 5.1–5.2)
-- **Transcript & WebVTT Captions**: Creator-managed WebVTT (`.vtt`), SubRip (`.srt`), and plain-text transcripts in Creator Studio with timestamp normalization, transcript versioning, and `<track kind="captions">` playback on `/watch/:id`.
-- **Consent-Gated AI Processing**: Explicit per-video external AI consent (`externalAiConsent`) required before sending transcript text to configured AI providers; revoking consent or replacing a transcript invalidates/cancels active jobs.
-- **Persistent SQLite AI Job Queue**: Background job worker (`server/aiJobWorker.ts`) generating schema-validated **Summaries**, **Timestamped Chapters**, and **Learning Notes** with hierarchical map-reduce chunking.
-- **Ask AI About This Video**: Ephemeral multi-turn transcript-grounded Q&A panel on `/watch/:id` (up to 4 prior turns in-session, never persisted), server-verified quote citations, duration-bounded timestamp links, `evidenceState` classification (`supported`, `conflicting`, `insufficient`), response caching, transcript-version conflict resets, and creator/consent `askAiEnabled` gating.
+Anyone who has tried to learn from a YouTube playlist knows the problem:
 
-### Preserved Study Mode
-- **Distraction-Free Study Mode (`/study`)**: Original YouTube-playlist study workspace preserved without behavioral changes, persisting study state under `localStorage` key `focustube.library.v1`.
+- After one video ends, the screen fills with **recommended videos** that
+  have nothing to do with your subject.
+- Notifications and unrelated content pull you away mid-lesson.
+- There is no simple way to know **which lessons you finished**, and when you
+  come back tomorrow, you have to remember **where you stopped**.
 
-## Tech Stack
+The result: learners lose focus, study less, and forget their progress.
 
-| Layer | Technology |
-| --- | --- |
-| Frontend | React 19, TypeScript, Vite 7, Tailwind CSS 4, Radix UI / shadcn/ui, Wouter |
-| Backend | Node.js, Express 4, tRPC 11, SuperJSON, Zod 4 |
-| Database | SQLite (`better-sqlite3` with WAL & FTS5) + Drizzle ORM (`drizzle-kit`) |
-| AI Providers | OpenAI (`OPENAI_API_KEY`), Gemini (`GEMINI_API_KEY`), legacy Manus config |
-| Testing | Vitest 2 |
+**MyTube's aim is to turn any video playlist into a calm, step-by-step
+course** — one clean screen, one lesson at a time, with your progress always
+saved and ready when you return.
 
-## Requirements & Setup (Windows 11 / Linux / macOS)
+---
 
-- **Node.js**: `20.19+` or `22.12+` (Docker image uses `node:22-bookworm-slim`)
-- **pnpm**: `10.18.0` (declared in `package.json` `packageManager`)
+## Who It Is For
 
-Install dependencies:
+- **Students and self-learners** who follow long tutorial playlists
+  (coding, maths, music, cooking, exam prep — anything).
+- **Teachers and mentors** who share playlists with their students and want
+  them to actually finish them.
+- **Viewers** who simply want a clean video site without noise.
 
-```powershell
-corepack enable
-pnpm install
-```
+---
 
-Configure environment variables by creating `.env` from `.env.example`:
+## How the Project Works (A Simple Walkthrough)
 
-| Variable | Purpose | Notes |
-| --- | --- | --- |
-| `PORT` | HTTP server port | Defaults to `3000` |
-| `TRUST_PROXY` | Express proxy hops | Set to `1` behind a single reverse proxy (Nginx/Caddy/Fly/Render) |
-| `DATABASE_URL` | SQLite database file path | Defaults to `./data/mytube.db` |
-| `MEDIA_STORAGE_DIR` | Uploaded video/image storage directory | Defaults to `./storage/media` |
-| `MAX_VIDEO_UPLOAD_MB` | Maximum uploaded video size in MB | Defaults to `500` |
-| `MAX_IMAGE_UPLOAD_MB` | Maximum thumbnail/avatar size in MB | Defaults to `5` |
-| `JWT_SECRET` | Secret for signing session cookies | **Required** in production (`NODE_ENV=production`) |
-| `OPENAI_API_KEY` / `OPENAI_MODEL` | Optional OpenAI provider credentials | Default model: `gpt-4o-mini` |
-| `GEMINI_API_KEY` / `GEMINI_MODEL` | Optional Gemini provider credentials | Default model: `gemini-2.5-flash` |
-| `BUILT_IN_FORGE_API_URL` / `BUILT_IN_FORGE_API_KEY` | Optional legacy Manus AI provider credentials | Alias fallback for Manus integration |
+### 1. Study Mode — the heart of MyTube
 
-Run Drizzle migrations and start the development server:
+1. Open the website and go to the **Study** page.
+2. **Paste the link of any YouTube playlist** you are learning from.
+3. MyTube shows the playlist as a **list of lessons**, numbered in order,
+   with each lesson's title.
+4. Press play. The video plays in a **clean player with no recommendations,
+   no comments, and no suggested videos** — nothing to get distracted by.
+5. Use **Previous / Next** to move between lessons, and press
+   **"Mark complete"** when you finish a lesson.
+6. A **progress bar** shows how far you have come — for example, "7 of 20
+   lessons complete (35%)".
+7. Closed the site? No problem. Next time you open Study Mode, it
+   **remembers where you stopped** and offers to **resume** from that exact
+   lesson.
+8. Need total silence from the interface too? Turn on **Zen Focus mode** —
+   everything fades away except the video.
 
-```powershell
-pnpm db:migrate
-pnpm dev
-```
+Your study progress is saved **privately in your own browser on your own
+device**. It is not sent anywhere, and no account is needed.
 
-Open `http://localhost:3000`.
+### 2. Watching videos the normal way
 
-## Scripts
+Besides Study Mode, MyTube is also a complete video platform:
 
-| Command | Description |
-| --- | --- |
-| `pnpm dev` | Run Express + Vite development server with watch mode |
-| `pnpm check` | Type-check frontend and backend (`tsc --noEmit`) |
-| `pnpm test` | Run the full Vitest suite (`vitest run`) |
-| `pnpm build` | Build frontend (`vite build`) and bundle backend (`esbuild`) into `dist/` |
-| `pnpm start` | Start the compiled production server (`node dist/index.js`) |
-| `pnpm db:generate` | Generate a Drizzle migration from schema changes |
-| `pnpm db:migrate` | Apply pending SQLite migrations (`drizzle/0000`–`0010`) |
+- A **home feed** and **explore** page with published videos and categories.
+- **Search** that finds videos by title and description.
+- **Playlists** to organise videos, **Watch Later** to queue them, and
+  **History** of what you watched.
+- **Subscriptions** to follow creators you like.
+- **Comments and likes** on videos.
 
-On Windows PowerShell where execution policy blocks `pnpm.ps1`, invoke `pnpm.cmd`, `npm.cmd run check`, `npm.cmd test`, and `npm.cmd run build`.
+### 3. For creators
 
-## Database & Migrations
+MyTube also lets people publish their own videos:
 
-SQLite schema lives in `drizzle/schema.ts` with SQL migrations in `drizzle/`:
-- `0000`–`0005`: Users, sessions, channels, videos, categories, likes, comments, subscriptions, playlists, watch later, watch history, creator analytics.
-- `0006`–`0007`: Video reporting (`video_reports`), moderation audit log, and moderation status/blocking extensions.
-- `0008`: Transcript tables (`video_transcripts`, `video_transcript_segments`) and external AI consent records.
-- `0009`–`0010`: AI artifacts (`video_ai_artifacts`), persistent AI job queue (`video_ai_jobs`), and SQLite FTS5 segment/transcript search indexes (`0010_segment_fts.sql`).
+- **Upload** a video (checked automatically for safety and correct format),
+  give it a title and description, and choose whether it is **public or
+  private**.
+- Manage everything from your **Creator Studio**: your videos, your channel
+  page, and your settings.
 
-## Project Structure
+> **Note about accounts:** in the current version the **sign-in option has
+> been switched off**, so the site is used as a distraction-free viewer and
+> Study Mode experience. Creator tools (upload, studio, playlists, comments)
+> are built and ready, and switch back on the moment accounts are
+> re-enabled.
 
-```text
-client/src/
-  components/         UI, layout, studio, admin moderation, and WatchPage AI components
-  lib/                Client state controllers (playback, history sync, study library, AI parsers, search)
-  pages/              App routes (Home, Explore, Watch, Search, Studio, Admin, History, Playlists, Study, Auth, Settings)
-server/
-  _core/              Express entry, session cookies, rate limiting, and AI provider clients
-  routers/            tRPC routers (auth, admin, channel, video, engagement, comment, subscription, playlist, watchLater, history, analytics, report, transcript, ai, categories)
-  *.ts                SQLite DB helpers, persistent AI job worker, Ask AI service, and Vitest integration tests
-drizzle/              Drizzle SQLite schema, migrations 0000–0010, and snapshots
-```
+### 4. Keeping the site safe
 
-## Production & Deployment Checklist
+- Anyone can **report** a video that breaks the rules.
+- Reports go to a **moderation queue** where admins review and act on them.
+- Private videos stay private — only the owner can watch them.
 
-1. Provide a strong random `JWT_SECRET` (minimum 32 characters recommended) and `NODE_ENV=production`.
-2. Persist both `DATABASE_URL` (directory containing SQLite DB + `-wal`/`-shm` files) and `MEDIA_STORAGE_DIR` on durable volume storage.
-3. Run behind HTTPS termination and set `TRUST_PROXY=1` when behind one reverse proxy so client IP rate limiting and secure cookies behave accurately.
-4. Configure `OPENAI_API_KEY` or `GEMINI_API_KEY` if creators will run AI Summaries, Chapters, Learning Notes, or Ask AI.
-5. Build with `pnpm build` (or `docker build`) and run `pnpm start` (`CMD ["node", "dist/index.js"]`). Note that server startup runs Drizzle migrations cleanly at boot.
+---
 
-## Known Limitations
+## Features at a Glance
 
-- **No Automatic Speech-to-Text / FFmpeg**: Transcripts require creator-supplied `.vtt`, `.srt`, or pasted text; uploaded videos are not automatically transcribed locally.
-- **External AI Key Dependency**: Without `OPENAI_API_KEY`, `GEMINI_API_KEY`, or legacy Manus credentials configured in `.env`, AI artifact generation and live Ask AI requests remain unavailable while transcript upload, WebVTT captions, and SQLite FTS5 transcript search continue operating normally.
-- **Study Mode Persistence**: `/study` stores playlist libraries in browser `localStorage` (`focustube.library.v1`) rather than server-side user accounts.
+| What you get | What it means for you |
+|---|---|
+| Focused player | No recommended videos, no notifications, no rabbit holes |
+| Playlist → lessons | A YouTube playlist becomes a clear course, lesson by lesson |
+| Progress tracking | See exactly how much of the course you have finished |
+| Resume | Come back any day and continue from where you stopped |
+| Zen Focus mode | Hide everything except the lesson |
+| Works instantly | No account needed for Study Mode; opens in any browser |
+| Full video platform | Search, playlists, watch later, history, subscriptions |
+| Creator tools | Upload videos, manage a channel, public or private videos |
+| Safe by design | Reports, moderation, and private-by-default uploads |
+| Runs on Cloudflare | Fast global hosting for the site (see [DEPLOY.md](DEPLOY.md)) |
+
+---
+
+## What MyTube Does *Not* Do (Honest Limits)
+
+- It does **not** automatically create subtitles from speech — transcripts
+  must be provided as text files when creators want AI-powered study notes.
+- The optional **AI helpers** (video summaries, chapter lists, learning
+  notes, "ask a question about this video") work only when an AI key is
+  configured; everything else works without them.
+- There is **no mobile app** — MyTube is a website that works in any modern
+  browser, on phones and computers.
+
+---
+
+## Try It in 60 Seconds
+
+1. Open MyTube in your browser.
+2. Click **Study**.
+3. Copy the link of any YouTube playlist you have been meaning to finish.
+4. Paste it in, press play, and learn without distractions.
+5. Come back tomorrow — MyTube remembers exactly where you left off.
+
+**That is the whole idea: fewer distractions, clear progress, consistent
+learning.**
+
+---
+
+## About the Two Editions
+
+| | Static edition (Cloudflare Pages) | Full edition (Node server) |
+|---|---|---|
+| **Study Mode** | ✅ Fully working | ✅ Fully working |
+| **Videos feed, upload, studio, comments** | ❌ Needs the server | ✅ Working |
+| **Cost / effort** | Free hosting, minutes to set up | Needs a Node host + database |
+
+Study Mode was designed to run entirely in your browser on purpose — that is
+what makes the free Cloudflare deployment possible. See [DEPLOY.md](DEPLOY.md)
+for both paths, and [TECHNICAL.md](TECHNICAL.md) for how the full server works.
