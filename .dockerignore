@@ -5,3 +5,12 @@ dist
 .env.*
 .manus-logs
 *.manus-starter-*
+data
+storage
+.wrangler
+drizzle-d1
+worker
+wrangler.jsonc
+coverage
+*.tsbuildinfo
+*.log

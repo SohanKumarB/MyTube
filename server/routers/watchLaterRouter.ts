@@ -1,7 +1,7 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import * as activityDb from "../activityDb";
-import { checkRateLimit } from "../_core/rateLimit";
+import { checkRateLimitDistributed } from "../_core/rateLimit";
 import { protectedProcedure, router } from "../_core/trpc";
 import { SocialError } from "../socialDb";
 
@@ -34,7 +34,7 @@ export const watchLaterRouter = router({
   save: protectedProcedure
     .input(z.object({ videoPublicId: z.string().trim().min(1).max(32) }))
     .mutation(async ({ input, ctx }) => {
-      const rate = checkRateLimit(`user:${ctx.user.id}`, {
+      const rate = await checkRateLimitDistributed(`user:${ctx.user.id}`, {
         keyPrefix: "watch-later-write",
         maxRequests: 60,
         windowMs: 60_000,

@@ -4,6 +4,7 @@ import {
   DEFAULT_AI_JOB_LEASE_MS,
   MAX_AI_JOB_ATTEMPTS,
   claimNextQueuedAiJob,
+  claimQueuedAiJobByPublicId,
   commitCompletedAiArtifact,
   finishOrRequeueOwnedAiJob,
   recoverStaleProcessingAiJobs,
@@ -580,7 +581,9 @@ async function generateFinalPayloadForArtifact(
 /**
  * Claims and executes at most one queued AI job cleanly. Safe for tests and bounded workers.
  */
-export async function processNextQueuedAiJob(
+async function executeClaimedAiJob(
+  claimed: ClaimedAiJob | null,
+  leaseOwner: string,
   options: AiWorkerExecutionOptions = {},
   isShuttingDown: () => boolean = () => false
 ): Promise<{
@@ -588,13 +591,10 @@ export async function processNextQueuedAiJob(
   jobPublicId?: string;
   outcome?: "completed" | "cancelled" | "requeued" | "failed" | "lease_lost";
 }> {
-  const maxAttempts = options.maxAttempts ?? MAX_AI_JOB_ATTEMPTS;
-  const leaseOwner = `${options.leaseOwnerPrefix ?? "worker"}-${nanoid(12)}`;
-
-  const claimed = await claimNextQueuedAiJob(leaseOwner, maxAttempts);
   if (!claimed) {
     return { processed: false };
   }
+  const maxAttempts = options.maxAttempts ?? MAX_AI_JOB_ATTEMPTS;
 
   try {
     const generated = await generateFinalPayloadForArtifact(
@@ -679,8 +679,64 @@ export async function processNextQueuedAiJob(
       errorCode: "WORKER_ERROR",
       errorMessage: safeMessage,
     });
-    return { processed: true, jobPublicId: claimed.job.publicId, outcome: "failed" };
+    return {
+      processed: true,
+      jobPublicId: claimed.job.publicId,
+      outcome: "failed",
+    };
   }
+}
+
+/**
+ * Claims and executes at most one queued AI job cleanly. Safe for tests and bounded workers.
+ */
+export async function processNextQueuedAiJob(
+  options: AiWorkerExecutionOptions = {},
+  isShuttingDown: () => boolean = () => false
+): Promise<{
+  processed: boolean;
+  jobPublicId?: string;
+  outcome?: "completed" | "cancelled" | "requeued" | "failed" | "lease_lost";
+}> {
+  const maxAttempts = options.maxAttempts ?? MAX_AI_JOB_ATTEMPTS;
+  const leaseOwner = `${options.leaseOwnerPrefix ?? "worker"}-${nanoid(12)}`;
+  const claimed = await claimNextQueuedAiJob(leaseOwner, maxAttempts);
+  return executeClaimedAiJob(claimed, leaseOwner, options, isShuttingDown);
+}
+
+/**
+ * Claims and executes a specific queued AI job by its publicId (Cloudflare Queue consumer path).
+ */
+export async function processQueuedAiJobByPublicId(
+  jobPublicId: string,
+  options: AiWorkerExecutionOptions = {},
+  isShuttingDown: () => boolean = () => false
+): Promise<{
+  processed: boolean;
+  jobPublicId?: string;
+  outcome?: "completed" | "cancelled" | "requeued" | "failed" | "lease_lost";
+}> {
+  const maxAttempts = options.maxAttempts ?? MAX_AI_JOB_ATTEMPTS;
+  const leaseOwner = `${options.leaseOwnerPrefix ?? "queue"}-${nanoid(12)}`;
+  const claimed = await claimQueuedAiJobByPublicId(jobPublicId, leaseOwner, maxAttempts);
+  return executeClaimedAiJob(claimed, leaseOwner, options, isShuttingDown);
+}
+
+/**
+ * Bounded queue drain helper suitable for Workers `waitUntil` or Cron scheduled ticks without timers.
+ */
+export async function drainQueuedAiJobsBounded(
+  maxJobs: number = 5,
+  options: AiWorkerExecutionOptions = {}
+): Promise<{ processedCount: number; outcomes: string[] }> {
+  const boundedMax = Math.min(20, Math.max(1, maxJobs));
+  const outcomes: string[] = [];
+  for (let i = 0; i < boundedMax; i += 1) {
+    const res = await processNextQueuedAiJob(options);
+    if (!res.processed) break;
+    outcomes.push(res.outcome ?? "unknown");
+  }
+  return { processedCount: outcomes.length, outcomes };
 }
 
 class AiBackgroundWorkerController {

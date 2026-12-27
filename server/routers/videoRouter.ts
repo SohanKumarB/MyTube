@@ -1,15 +1,11 @@
 import { TRPCError } from "@trpc/server";
-import fs from "node:fs";
 import { z } from "zod";
-import { checkRateLimit, getClientKey } from "../_core/rateLimit";
+import { readRuntimeEnv } from "../_core/env";
+import { checkRateLimitDistributed, getClientKey } from "../_core/rateLimit";
 import { protectedProcedure, publicProcedure, router } from "../_core/trpc";
-import * as db from "../db";
-import {
-  deleteMediaFile,
-  MediaValidationError,
-  resolveSafeStoragePath,
-  validateMediaFileHeader,
-} from "../mediaStorage";
+import * as db from "../dbCore";
+import { inspectAndValidateMediaObject, resolveMediaStorage } from "../mediaAdapter";
+import { MediaValidationError } from "../mediaValidation";
 
 const visibilitySchema = z.enum(["public", "unlisted", "private"]);
 
@@ -141,7 +137,8 @@ export const videoRouter = router({
         throw new TRPCError({ code: "FORBIDDEN", message: "Cannot access this video." });
       }
 
-      const throttle = checkRateLimit(`${getClientKey(ctx.req)}:${input.publicId}`, {
+      const clientIp = ctx.platform?.clientIp ?? getClientKey(ctx.req);
+      const throttle = await checkRateLimitDistributed(`${clientIp}:${input.publicId}`, {
         keyPrefix: "video-view",
         maxRequests: 1,
         windowMs: 60_000,
@@ -160,48 +157,89 @@ export const videoRouter = router({
 
   create: protectedProcedure.input(createVideoSchema).mutation(async ({ ctx, input }) => {
     try {
-      const videoPath = resolveSafeStoragePath(input.videoStorageKey);
-      if (!input.videoStorageKey.startsWith("videos/") || !fs.existsSync(videoPath)) {
+      const storage = resolveMediaStorage(ctx.platform?.media);
+      if (!input.videoStorageKey.startsWith("videos/")) {
         throw new TRPCError({
           code: "BAD_REQUEST",
           message: "Uploaded video file was not found in media storage.",
         });
       }
 
-      // Derive authoritative MIME & file size from disk inspection (never trust client metadata).
-      const inspectedVideo = await validateMediaFileHeader(videoPath, "video", undefined);
-      const videoStat = await fs.promises.stat(videoPath);
+      const videoHead = await storage.head(input.videoStorageKey);
+      if (!videoHead || videoHead.size <= 0) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "Uploaded video file was not found in media storage.",
+        });
+      }
+
+      // Derive authoritative MIME & file size from storage inspection (never trust client metadata).
+      const runtimeEnv = readRuntimeEnv(ctx.platform?.env);
+      const maxVideoBytes = runtimeEnv.maxVideoUploadMb * 1024 * 1024;
+      const maxImageBytes = runtimeEnv.maxImageUploadMb * 1024 * 1024;
+      const inspectedVideo = await inspectAndValidateMediaObject(
+        storage,
+        input.videoStorageKey,
+        "video",
+        undefined
+      );
+      if (inspectedVideo.fileSizeBytes > maxVideoBytes) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "Uploaded video file exceeds maximum allowed size.",
+        });
+      }
 
       if (input.thumbnailStorageKey) {
-        const thumbPath = resolveSafeStoragePath(input.thumbnailStorageKey);
-        if (!input.thumbnailStorageKey.startsWith("thumbnails/") || !fs.existsSync(thumbPath)) {
+        if (!input.thumbnailStorageKey.startsWith("thumbnails/")) {
           throw new TRPCError({
             code: "BAD_REQUEST",
             message: "Uploaded thumbnail file was not found in media storage.",
           });
         }
-        await validateMediaFileHeader(thumbPath, "image", undefined);
+        const thumbHead = await storage.head(input.thumbnailStorageKey);
+        if (!thumbHead || thumbHead.size <= 0) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "Uploaded thumbnail file was not found in media storage.",
+          });
+        }
+        const inspectedThumb = await inspectAndValidateMediaObject(
+          storage,
+          input.thumbnailStorageKey,
+          "image",
+          undefined
+        );
+        if (inspectedThumb.fileSizeBytes > maxImageBytes) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "Uploaded thumbnail file exceeds maximum allowed size.",
+          });
+        }
       }
 
       if (input.categoryId !== null && input.categoryId !== undefined) {
-        const cat = await db.getCategoryById(input.categoryId);
+        const cat = await db.getCategoryById(input.categoryId, ctx.platform?.db);
         if (!cat) {
           throw new TRPCError({ code: "BAD_REQUEST", message: "Selected category does not exist." });
         }
       }
 
-      return await db.createVideoWithClaimedUploads({
-        user: ctx.user,
-        categoryId: input.categoryId ?? null,
-        title: input.title,
-        description: input.description,
-        visibility: input.visibility,
-        durationSeconds: input.durationSeconds,
-        videoStorageKey: input.videoStorageKey,
-        thumbnailStorageKey: input.thumbnailStorageKey ?? null,
-        verifiedMimeType: inspectedVideo.mimeType,
-        verifiedFileSizeBytes: videoStat.size,
-      });
+      return await db.createVideoWithClaimedUploads(
+        {
+          user: ctx.user,
+          categoryId: input.categoryId ?? null,
+          title: input.title,
+          description: input.description,
+          visibility: input.visibility,
+          durationSeconds: input.durationSeconds,
+          videoStorageKey: input.videoStorageKey,
+          thumbnailStorageKey: input.thumbnailStorageKey ?? null,
+          verifiedMimeType: inspectedVideo.mimeType,
+          verifiedFileSizeBytes: inspectedVideo.fileSizeBytes,
+        },
+        ctx.platform?.db
+      );
     } catch (error) {
       mapMediaMutationError(error);
     }
@@ -209,22 +247,41 @@ export const videoRouter = router({
 
   update: protectedProcedure.input(updateVideoSchema).mutation(async ({ ctx, input }) => {
     try {
+      const storage = resolveMediaStorage(ctx.platform?.media);
       if (input.categoryId !== null && input.categoryId !== undefined) {
-        const cat = await db.getCategoryById(input.categoryId);
+        const cat = await db.getCategoryById(input.categoryId, ctx.platform?.db);
         if (!cat) {
           throw new TRPCError({ code: "BAD_REQUEST", message: "Selected category does not exist." });
         }
       }
 
       if (input.thumbnailStorageKey) {
-        const thumbPath = resolveSafeStoragePath(input.thumbnailStorageKey);
-        if (!input.thumbnailStorageKey.startsWith("thumbnails/") || !fs.existsSync(thumbPath)) {
+        if (!input.thumbnailStorageKey.startsWith("thumbnails/")) {
           throw new TRPCError({
             code: "BAD_REQUEST",
             message: "Uploaded thumbnail file was not found.",
           });
         }
-        await validateMediaFileHeader(thumbPath, "image", undefined);
+        const thumbHead = await storage.head(input.thumbnailStorageKey);
+        if (!thumbHead || thumbHead.size <= 0) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "Uploaded thumbnail file was not found.",
+          });
+        }
+        const inspectedThumb = await inspectAndValidateMediaObject(
+          storage,
+          input.thumbnailStorageKey,
+          "image",
+          undefined
+        );
+        const maxImageBytes = readRuntimeEnv(ctx.platform?.env).maxImageUploadMb * 1024 * 1024;
+        if (inspectedThumb.fileSizeBytes > maxImageBytes) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "Uploaded thumbnail file exceeds maximum allowed size.",
+          });
+        }
       }
 
       const { updated, replacedThumbnailKey } = await db.updateVideoWithClaimedThumbnail(
@@ -237,11 +294,12 @@ export const videoRouter = router({
           categoryId: input.categoryId,
           visibility: input.visibility,
           thumbnailStorageKey: input.thumbnailStorageKey,
-        }
+        },
+        ctx.platform?.db
       );
 
       if (replacedThumbnailKey) {
-        await deleteMediaFile(replacedThumbnailKey);
+        await storage.delete(replacedThumbnailKey);
       }
 
       return updated;
@@ -254,14 +312,16 @@ export const videoRouter = router({
     .input(z.object({ publicId: z.string().trim().min(1) }))
     .mutation(async ({ ctx, input }) => {
       try {
+        const storage = resolveMediaStorage(ctx.platform?.media);
         const { deleted, keysToDelete } = await db.deleteVideoAndCollectMedia(
           input.publicId,
           ctx.user.id,
-          ctx.user.role === "admin"
+          ctx.user.role === "admin",
+          ctx.platform?.db
         );
 
         for (const key of keysToDelete) {
-          await deleteMediaFile(key);
+          await storage.delete(key);
         }
 
         return { success: true, publicId: deleted?.publicId ?? input.publicId };

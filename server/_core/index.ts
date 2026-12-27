@@ -1,19 +1,20 @@
 import "dotenv/config";
 import express from "express";
-import { createServer } from "http";
+import { createServer, type Server } from "http";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { registerOAuthRoutes } from "./oauth";
 import { publicPlatformScript } from "./publicConfig";
 import { appRouter } from "../routers";
-import { initializeDatabase, pruneAbandonedMediaUploads } from "../db";
+import { closeDb, initializeDatabase, pruneAbandonedMediaUploads } from "../db";
 import { recoverStaleProcessingAiJobs } from "../aiDb";
 import { startAiJobWorker, stopAiJobWorker } from "../aiJobWorker";
 import { registerMediaRoutes } from "../mediaRoutes";
 import { cleanupStaleTempUploads, ensureMediaDirectories } from "../mediaStorage";
 import { createContext } from "./context";
+import { verifySameOriginMutationRequest } from "./csrf";
 import { assertProductionJwtSecret, ENV } from "./env";
 import { pruneExpiredSessions } from "./localAuth";
-import { serveStatic, setupVite } from "./vite";
+import { serveStatic } from "./staticServe";
 
 /**
  * Parses Express trust proxy config strictly.
@@ -45,10 +46,26 @@ export async function createApp() {
   const app = express();
   app.disable("x-powered-by");
   app.set("trust proxy", resolveTrustProxySetting(ENV.trustProxy));
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("X-Frame-Options", "SAMEORIGIN");
     res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    next();
+  });
+
+  app.use("/api", (req, res, next) => {
+    const host = req.get("host");
+    const requestOrigin = host ? `${req.protocol}://${host}` : null;
+    const csrfResult = verifySameOriginMutationRequest({
+      method: req.method,
+      pathname: `/api${req.path}`,
+      headers: req.headers,
+      requestOrigin,
+    });
+    if (!csrfResult.ok) {
+      res.status(csrfResult.status ?? 403).json({ error: csrfResult.error });
+      return;
+    }
     next();
   });
 
@@ -57,7 +74,6 @@ export async function createApp() {
   registerMediaRoutes(app);
 
   app.use(express.json({ limit: "10mb" }));
-  app.use(express.urlencoded({ limit: "10mb", extended: true }));
   app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
   app.get("/api/platform/config.js", (_req, res) => {
     res.set("Cache-Control", "no-store").type("application/javascript").send(publicPlatformScript());
@@ -75,12 +91,89 @@ export async function createApp() {
   return app;
 }
 
+export const DEFAULT_SHUTDOWN_TIMEOUT_MS = 8_000;
+
+export function createGracefulShutdownHandler(options: {
+  server: Pick<Server, "close"> & {
+    closeIdleConnections?: () => void;
+    closeAllConnections?: () => void;
+  };
+  stopWorker?: () => Promise<void>;
+  closeDatabase?: () => void;
+  timeoutMs?: number;
+  onExit?: (code: number) => void;
+}) {
+  let shutdownPromise: Promise<void> | null = null;
+  const timeoutMs = Math.max(100, options.timeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS);
+  const stopWorker = options.stopWorker ?? stopAiJobWorker;
+  const closeDatabase = options.closeDatabase ?? closeDb;
+  const onExit = options.onExit ?? ((code: number) => process.exit(code));
+
+  return () => {
+    if (shutdownPromise) {
+      return shutdownPromise;
+    }
+
+    shutdownPromise = (async () => {
+      let exitCode = 0;
+      const forceTimer = setTimeout(() => {
+        try {
+          options.server.closeAllConnections?.();
+        } catch {
+          // Ignore connection force-close errors.
+        }
+        try {
+          closeDatabase();
+        } catch {
+          // Ignore DB close errors during forced timeout.
+        }
+        onExit(1);
+      }, timeoutMs);
+      if (typeof forceTimer.unref === "function") {
+        forceTimer.unref();
+      }
+
+      try {
+        await stopWorker().catch((err) => {
+          exitCode = 1;
+          console.error("[Shutdown] AI worker stop failed:", err);
+        });
+
+        try {
+          options.server.closeIdleConnections?.();
+        } catch {
+          // Ignore idle connection close errors.
+        }
+
+        await new Promise<void>((resolve) => {
+          options.server.close((err) => {
+            if (err) {
+              exitCode = 1;
+              console.error("[Shutdown] HTTP server close error:", err);
+            }
+            resolve();
+          });
+        });
+
+        closeDatabase();
+      } finally {
+        clearTimeout(forceTimer);
+      }
+
+      onExit(exitCode);
+    })();
+
+    return shutdownPromise;
+  };
+}
+
 async function startServer() {
   assertProductionJwtSecret();
   const app = await createApp();
   const server = createServer(app);
 
   if (process.env.NODE_ENV === "development") {
+    const { setupVite } = await import("./vite");
     await setupVite(app, server);
   } else {
     serveStatic(app);
@@ -93,13 +186,13 @@ async function startServer() {
     process.exit(1);
   });
 
-  const handleShutdown = () => {
-    void stopAiJobWorker().finally(() => {
-      server.close(() => process.exit(0));
-    });
-  };
-  process.once("SIGINT", handleShutdown);
-  process.once("SIGTERM", handleShutdown);
+  const handleShutdown = createGracefulShutdownHandler({ server });
+  process.once("SIGINT", () => {
+    void handleShutdown();
+  });
+  process.once("SIGTERM", () => {
+    void handleShutdown();
+  });
 
   server.listen(port, "0.0.0.0", () => {
     console.log(`Server listening on port ${port}`);

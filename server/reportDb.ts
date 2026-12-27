@@ -14,7 +14,7 @@ import {
   type ReportStatus,
   type User,
 } from "../drizzle/schema";
-import { getDb } from "./db";
+import { resolveDbHandle, isSqliteUniqueError } from "./dbAdapter";
 import { assertAccessibleVideo, SocialError } from "./socialDb";
 
 export { REPORT_CATEGORIES, REPORT_STATUSES };
@@ -219,78 +219,76 @@ export async function submitVideoReport(
   }
 
   const description = normalizeReportDescription(input.description, input.category);
-  const db = await getDb();
+  const { drizzle: db, raw } = await resolveDbHandle();
   const now = new Date();
+  const nowMs = now.getTime();
   const publicId = nanoid(12);
 
   try {
-    return db.transaction((tx) => {
-      const existingActive = tx
-        .select({ id: videoReports.id })
-        .from(videoReports)
-        .where(
-          and(
-            eq(videoReports.videoId, accessibleVideo.id),
-            eq(videoReports.reporterUserId, reporter.id),
-            inArray(videoReports.status, ["pending", "reviewing"])
-          )
+    const [existingActive] = await db
+      .select({ id: videoReports.id })
+      .from(videoReports)
+      .where(
+        and(
+          eq(videoReports.videoId, accessibleVideo.id),
+          eq(videoReports.reporterUserId, reporter.id),
+          inArray(videoReports.status, ["pending", "reviewing"])
         )
-        .limit(1)
-        .all()[0];
+      )
+      .limit(1);
 
-      if (existingActive) {
-        throw new ReportError("CONFLICT", "You already have an active report for this video.");
-      }
+    if (existingActive) {
+      throw new ReportError("CONFLICT", "You already have an active report for this video.");
+    }
 
-      const [created] = tx
-        .insert(videoReports)
-        .values({
+    const batchResults = await raw.batch([
+      {
+        sql: `INSERT INTO video_reports (
+          publicId, videoId, videoPublicId, videoTitleSnapshot, videoOwnerUserId,
+          reporterUserId, category, description, status, createdAt, updatedAt
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        params: [
           publicId,
-          videoId: accessibleVideo.id,
-          videoPublicId: accessibleVideo.publicId,
-          videoTitleSnapshot: accessibleVideo.title,
-          videoOwnerUserId: accessibleVideo.userId,
-          reporterUserId: reporter.id,
-          category: input.category,
+          accessibleVideo.id,
+          accessibleVideo.publicId,
+          accessibleVideo.title,
+          accessibleVideo.userId,
+          reporter.id,
+          input.category,
           description,
-          status: "pending",
-          createdAt: now,
-          updatedAt: now,
-        })
-        .returning()
-        .all();
+          "pending",
+          nowMs,
+          nowMs,
+        ],
+      },
+      {
+        sql: `INSERT INTO moderation_audit_logs (
+          targetType, reportId, reportPublicId, videoId, videoPublicId,
+          actorUserId, action, fromStatus, toStatus, note, createdAt
+        )
+        SELECT
+          'report', id, publicId, videoId, videoPublicId,
+          ?, 'report_created', NULL, 'pending', NULL, ?
+        FROM video_reports
+        WHERE publicId = ?`,
+        params: [reporter.id, nowMs, publicId],
+      },
+    ]);
 
-      if (!created) {
-        throw new Error("Failed to create video report.");
-      }
+    if (batchResults[0]?.changes !== 1) {
+      throw new Error("Failed to create video report.");
+    }
 
-      tx.insert(moderationAuditLogs)
-        .values({
-          targetType: "report",
-          reportId: created.id,
-          reportPublicId: created.publicId,
-          videoId: accessibleVideo.id,
-          videoPublicId: accessibleVideo.publicId,
-          actorUserId: reporter.id,
-          action: "report_created",
-          fromStatus: null,
-          toStatus: "pending",
-          note: null,
-          createdAt: now,
-        })
-        .run();
-
-      return {
-        publicId: created.publicId,
-        videoPublicId: created.videoPublicId,
-        category: created.category,
-        status: created.status,
-        createdAt: created.createdAt,
-      };
-    });
+    return {
+      publicId,
+      videoPublicId: accessibleVideo.publicId,
+      category: input.category,
+      status: "pending",
+      createdAt: now,
+    };
   } catch (error) {
     if (error instanceof ReportError) throw error;
-    if (isSqliteUniqueConstraintError(error)) {
+    if (isSqliteUniqueError(error)) {
       throw new ReportError("CONFLICT", "You already have an active report for this video.");
     }
     throw error;
@@ -301,7 +299,7 @@ export async function getMyVideoReportStatus(
   videoPublicId: string,
   reporterUserId: number
 ): Promise<MyVideoReportStatus> {
-  const db = await getDb();
+  const { drizzle: db } = await resolveDbHandle();
   const rows = await db
     .select({
       publicId: videoReports.publicId,
@@ -333,7 +331,7 @@ export async function listMyReports(
 ): Promise<{ items: MyReportListItem[]; hasMore: boolean; nextOffset: number | null }> {
   const limit = Math.min(Math.max(1, options.limit ?? 20), 50);
   const offset = Math.max(0, options.offset ?? 0);
-  const db = await getDb();
+  const { drizzle: db } = await resolveDbHandle();
 
   const rows = await db
     .select({
@@ -372,7 +370,7 @@ export async function listAdminReports(
 ): Promise<{ items: AdminReportListItem[]; hasMore: boolean; nextOffset: number | null }> {
   const limit = Math.min(Math.max(1, options.limit ?? 20), 50);
   const offset = Math.max(0, options.offset ?? 0);
-  const db = await getDb();
+  const { drizzle: db } = await resolveDbHandle();
 
   const conditions = [];
   if (options.status) {
@@ -463,7 +461,7 @@ export async function listAdminReports(
 }
 
 export async function getAdminReportById(reportPublicId: string): Promise<AdminReportDetail> {
-  const db = await getDb();
+  const { drizzle: db } = await resolveDbHandle();
 
   const reporterUsers = alias(users, "reporter_users");
   const reporterChannels = alias(channels, "reporter_channels");
@@ -597,75 +595,73 @@ export async function claimAdminReport(
   assignedModeratorId: number | null;
   reviewedAt: Date | null;
 }> {
-  const db = await getDb();
+  const { drizzle: db, raw } = await resolveDbHandle();
   const now = new Date();
+  const nowMs = now.getTime();
 
-  return db.transaction((tx) => {
-    const existing = tx
-      .select()
-      .from(videoReports)
-      .where(eq(videoReports.publicId, reportPublicId))
-      .limit(1)
-      .all()[0];
+  const [existing] = await db
+    .select()
+    .from(videoReports)
+    .where(eq(videoReports.publicId, reportPublicId))
+    .limit(1);
 
-    if (!existing) {
-      throw new ReportError("NOT_FOUND", "Report not found.");
-    }
+  if (!existing) {
+    throw new ReportError("NOT_FOUND", "Report not found.");
+  }
 
-    if (existing.status !== "pending" || existing.assignedModeratorId !== null) {
-      throw new ReportError(
-        "CONFLICT",
-        "This report has already been claimed or updated by another moderator."
-      );
-    }
+  if (existing.status !== "pending" || existing.assignedModeratorId !== null) {
+    throw new ReportError(
+      "CONFLICT",
+      "This report has already been claimed or updated by another moderator."
+    );
+  }
 
-    const updateRes = tx
-      .update(videoReports)
-      .set({
-        status: "reviewing",
-        assignedModeratorId: moderatorId,
-        reviewedAt: existing.reviewedAt ?? now,
-        updatedAt: now,
-      })
-      .where(
-        and(
-          eq(videoReports.id, existing.id),
-          eq(videoReports.status, "pending"),
-          isNull(videoReports.assignedModeratorId)
-        )
-      )
-      .run();
+  const reviewedAt = existing.reviewedAt ?? now;
+  const reviewedAtMs = reviewedAt.getTime();
 
-    if (updateRes.changes !== 1) {
-      throw new ReportError(
-        "CONFLICT",
-        "This report has already been claimed or updated by another moderator."
-      );
-    }
+  const batchResults = await raw.batch([
+    {
+      sql: `UPDATE video_reports
+            SET status = 'reviewing',
+                assignedModeratorId = ?,
+                reviewedAt = COALESCE(reviewedAt, ?),
+                updatedAt = ?
+            WHERE id = ?
+              AND status = 'pending'
+              AND assignedModeratorId IS NULL`,
+      params: [moderatorId, reviewedAtMs, nowMs, existing.id],
+    },
+    {
+      sql: `INSERT INTO moderation_audit_logs (
+              targetType, reportId, reportPublicId, videoId, videoPublicId,
+              actorUserId, action, fromStatus, toStatus, note, createdAt
+            )
+            SELECT
+              'report', id, publicId, videoId, videoPublicId,
+              ?, 'report_assigned', 'pending', 'reviewing', NULL, ?
+            FROM video_reports
+            WHERE id = ?
+              AND status = 'reviewing'
+              AND assignedModeratorId = ?
+              AND updatedAt = ?
+              AND changes() = 1`,
+      params: [moderatorId, nowMs, existing.id, moderatorId, nowMs],
+    },
+  ]);
 
-    tx.insert(moderationAuditLogs)
-      .values({
-        targetType: "report",
-        reportId: existing.id,
-        reportPublicId: existing.publicId,
-        videoId: existing.videoId,
-        videoPublicId: existing.videoPublicId,
-        actorUserId: moderatorId,
-        action: "report_assigned",
-        fromStatus: "pending",
-        toStatus: "reviewing",
-        note: null,
-        createdAt: now,
-      })
-      .run();
+  if (batchResults[0]?.changes !== 1) {
+    throw new ReportError(
+      "CONFLICT",
+      "This report has already been claimed or updated by another moderator."
+    );
+  }
 
-    return {
-      publicId: existing.publicId,
-      status: "reviewing",
-      assignedModeratorId: moderatorId,
-      reviewedAt: existing.reviewedAt ?? now,
-    };
-  });
+  return {
+    publicId: existing.publicId,
+    status: "reviewing",
+    assignedModeratorId: moderatorId,
+    reviewedAt,
+  };
 }
 
 export async function updateAdminReportStatus(
@@ -687,158 +683,169 @@ export async function updateAdminReportStatus(
   const isTerminal = input.status === "resolved" || input.status === "dismissed";
   const normalizedNote = normalizeResolutionNote(input.resolutionNote, isTerminal);
 
-  const db = await getDb();
+  const { drizzle: db, raw } = await resolveDbHandle();
   const now = new Date();
+  const nowMs = now.getTime();
 
-  return db.transaction((tx) => {
-    const existing = tx
-      .select()
-      .from(videoReports)
-      .where(eq(videoReports.publicId, reportPublicId))
-      .limit(1)
-      .all()[0];
+  const [existing] = await db
+    .select()
+    .from(videoReports)
+    .where(eq(videoReports.publicId, reportPublicId))
+    .limit(1);
 
-    if (!existing) {
-      throw new ReportError("NOT_FOUND", "Report not found.");
-    }
+  if (!existing) {
+    throw new ReportError("NOT_FOUND", "Report not found.");
+  }
 
-    if (existing.status === "resolved" || existing.status === "dismissed") {
+  if (existing.status === "resolved" || existing.status === "dismissed") {
+    throw new ReportError(
+      "CONFLICT",
+      "Finalized reports cannot be reopened or changed to another status."
+    );
+  }
+
+  if (input.status === "reviewing") {
+    if (existing.status !== "pending" || existing.assignedModeratorId !== null) {
       throw new ReportError(
         "CONFLICT",
-        "Finalized reports cannot be reopened or changed to another status."
+        "Only unclaimed pending reports can transition to reviewing."
       );
     }
 
-    if (input.status === "reviewing") {
-      if (existing.status !== "pending" || existing.assignedModeratorId !== null) {
-        throw new ReportError(
-          "CONFLICT",
-          "Only unclaimed pending reports can transition to reviewing."
-        );
-      }
+    const reviewedAt = existing.reviewedAt ?? now;
+    const reviewedAtMs = reviewedAt.getTime();
 
-      const res = tx
-        .update(videoReports)
-        .set({
-          status: "reviewing",
-          assignedModeratorId: moderatorId,
-          reviewedAt: existing.reviewedAt ?? now,
-          updatedAt: now,
-        })
-        .where(
-          and(
-            eq(videoReports.id, existing.id),
-            eq(videoReports.status, "pending"),
-            isNull(videoReports.assignedModeratorId)
-          )
-        )
-        .run();
+    const batchResults = await raw.batch([
+      {
+        sql: `UPDATE video_reports
+              SET status = 'reviewing',
+                  assignedModeratorId = ?,
+                  reviewedAt = COALESCE(reviewedAt, ?),
+                  updatedAt = ?
+              WHERE id = ?
+                AND status = 'pending'
+                AND assignedModeratorId IS NULL`,
+        params: [moderatorId, reviewedAtMs, nowMs, existing.id],
+      },
+      {
+        sql: `INSERT INTO moderation_audit_logs (
+                targetType, reportId, reportPublicId, videoId, videoPublicId,
+                actorUserId, action, fromStatus, toStatus, note, createdAt
+              )
+              SELECT
+                'report', id, publicId, videoId, videoPublicId,
+                ?, 'report_status_changed', 'pending', 'reviewing', ?, ?
+              FROM video_reports
+              WHERE id = ?
+                AND status = 'reviewing'
+                AND assignedModeratorId = ?
+                AND updatedAt = ?
+                AND changes() = 1`,
+        params: [moderatorId, normalizedNote, nowMs, existing.id, moderatorId, nowMs],
+      },
+    ]);
 
-      if (res.changes !== 1) {
-        throw new ReportError(
-          "CONFLICT",
-          "Report status changed concurrently. Refresh and try again."
-        );
-      }
-
-      tx.insert(moderationAuditLogs)
-        .values({
-          targetType: "report",
-          reportId: existing.id,
-          reportPublicId: existing.publicId,
-          videoId: existing.videoId,
-          videoPublicId: existing.videoPublicId,
-          actorUserId: moderatorId,
-          action: "report_status_changed",
-          fromStatus: "pending",
-          toStatus: "reviewing",
-          note: normalizedNote,
-          createdAt: now,
-        })
-        .run();
-
-      return {
-        publicId: existing.publicId,
-        status: "reviewing",
-        assignedModeratorId: moderatorId,
-        reviewedByUserId: existing.reviewedByUserId ?? null,
-        resolutionNote: existing.resolutionNote ?? null,
-        reviewedAt: existing.reviewedAt ?? now,
-        resolvedAt: existing.resolvedAt ?? null,
-      };
-    }
-
-    // Terminal transitions: only allowed from "reviewing"
-    if (existing.status !== "reviewing") {
+    if (batchResults[0]?.changes !== 1) {
       throw new ReportError(
         "CONFLICT",
-        "A report must be claimed or placed in reviewing before it can be resolved or dismissed."
+        "Report status changed concurrently. Refresh and try again."
       );
     }
-
-    if (existing.assignedModeratorId !== null && existing.assignedModeratorId !== moderatorId) {
-      throw new ReportError(
-        "CONFLICT",
-        "This report is currently assigned to another moderator."
-      );
-    }
-
-    const res = tx
-      .update(videoReports)
-      .set({
-        status: input.status,
-        reviewedByUserId: moderatorId,
-        resolutionNote: normalizedNote,
-        reviewedAt: existing.reviewedAt ?? now,
-        resolvedAt: now,
-        updatedAt: now,
-      })
-      .where(
-        and(
-          eq(videoReports.id, existing.id),
-          eq(videoReports.status, "reviewing"),
-          or(
-            isNull(videoReports.assignedModeratorId),
-            eq(videoReports.assignedModeratorId, moderatorId)
-          )
-        )
-      )
-      .run();
-
-    if (res.changes !== 1) {
-      throw new ReportError(
-        "CONFLICT",
-        "Report status was already updated by another moderator."
-      );
-    }
-
-    const auditAction: ModerationAuditAction =
-      input.status === "resolved" ? "report_resolved" : "report_dismissed";
-
-    tx.insert(moderationAuditLogs)
-      .values({
-        targetType: "report",
-        reportId: existing.id,
-        reportPublicId: existing.publicId,
-        videoId: existing.videoId,
-        videoPublicId: existing.videoPublicId,
-        actorUserId: moderatorId,
-        action: auditAction,
-        fromStatus: "reviewing",
-        toStatus: input.status,
-        note: normalizedNote,
-        createdAt: now,
-      })
-      .run();
 
     return {
       publicId: existing.publicId,
-      status: input.status,
-      assignedModeratorId: existing.assignedModeratorId,
-      reviewedByUserId: moderatorId,
-      resolutionNote: normalizedNote,
-      reviewedAt: existing.reviewedAt ?? now,
-      resolvedAt: now,
+      status: "reviewing",
+      assignedModeratorId: moderatorId,
+      reviewedByUserId: existing.reviewedByUserId ?? null,
+      resolutionNote: existing.resolutionNote ?? null,
+      reviewedAt,
+      resolvedAt: existing.resolvedAt ?? null,
     };
-  });
+  }
+
+  // Terminal transitions: only allowed from "reviewing"
+  if (existing.status !== "reviewing") {
+    throw new ReportError(
+      "CONFLICT",
+      "A report must be claimed or placed in reviewing before it can be resolved or dismissed."
+    );
+  }
+
+  if (existing.assignedModeratorId !== null && existing.assignedModeratorId !== moderatorId) {
+    throw new ReportError(
+      "CONFLICT",
+      "This report is currently assigned to another moderator."
+    );
+  }
+
+  const reviewedAt = existing.reviewedAt ?? now;
+  const reviewedAtMs = reviewedAt.getTime();
+  const auditAction: ModerationAuditAction =
+    input.status === "resolved" ? "report_resolved" : "report_dismissed";
+
+  const batchResults = await raw.batch([
+    {
+      sql: `UPDATE video_reports
+            SET status = ?,
+                reviewedByUserId = ?,
+                resolutionNote = ?,
+                reviewedAt = COALESCE(reviewedAt, ?),
+                resolvedAt = ?,
+                updatedAt = ?
+            WHERE id = ?
+              AND status = 'reviewing'
+              AND (assignedModeratorId IS NULL OR assignedModeratorId = ?)`,
+      params: [
+        input.status,
+        moderatorId,
+        normalizedNote,
+        reviewedAtMs,
+        nowMs,
+        nowMs,
+        existing.id,
+        moderatorId,
+      ],
+    },
+    {
+      sql: `INSERT INTO moderation_audit_logs (
+              targetType, reportId, reportPublicId, videoId, videoPublicId,
+              actorUserId, action, fromStatus, toStatus, note, createdAt
+            )
+            SELECT
+              'report', id, publicId, videoId, videoPublicId,
+              ?, ?, 'reviewing', ?, ?, ?
+            FROM video_reports
+            WHERE id = ?
+              AND status = ?
+              AND updatedAt = ?
+              AND changes() = 1`,
+      params: [
+        moderatorId,
+        auditAction,
+        input.status,
+        normalizedNote,
+        nowMs,
+        existing.id,
+        input.status,
+        nowMs,
+      ],
+    },
+  ]);
+
+  if (batchResults[0]?.changes !== 1) {
+    throw new ReportError(
+      "CONFLICT",
+      "Report status was already updated by another moderator."
+    );
+  }
+
+  return {
+    publicId: existing.publicId,
+    status: input.status,
+    assignedModeratorId: existing.assignedModeratorId,
+    reviewedByUserId: moderatorId,
+    resolutionNote: normalizedNote,
+    reviewedAt,
+    resolvedAt: now,
+  };
 }

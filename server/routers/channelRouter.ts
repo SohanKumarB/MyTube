@@ -1,12 +1,23 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
+import { readRuntimeEnv } from "../_core/env";
 import { normalizeHandle } from "../_core/localAuth";
 import { protectedProcedure, publicProcedure, router } from "../_core/trpc";
-import * as db from "../db";
+import * as db from "../dbCore";
+import { inspectAndValidateMediaObject, resolveMediaStorage } from "../mediaAdapter";
+import { MediaValidationError } from "../mediaValidation";
 import * as socialDb from "../socialDb";
 
 const SAFE_ASSET_URL_REGEX =
   /^\/api\/media\/asset\/(avatars|banners)\/[a-zA-Z0-9_-]+\.(png|jpg|jpeg|webp)$/;
+
+function extractChannelAssetStorageKey(assetUrl: string | null | undefined): string | null {
+  if (!assetUrl) return null;
+  const match = /^\/api\/media\/asset\/((avatars|banners)\/[a-zA-Z0-9_-]+\.(png|jpg|jpeg|webp))$/.exec(
+    assetUrl.trim()
+  );
+  return match?.[1] ?? null;
+}
 
 const createChannelSchema = z.object({
   handle: z
@@ -93,9 +104,39 @@ export const channelRouter = router({
 
   update: protectedProcedure.input(updateChannelSchema).mutation(async ({ ctx, input }) => {
     try {
+      const storage = resolveMediaStorage(ctx.platform?.media);
+      const maxImageBytes = readRuntimeEnv(ctx.platform?.env).maxImageUploadMb * 1024 * 1024;
+
+      for (const candidateUrl of [input.avatarUrl, input.bannerUrl]) {
+        const storageKey = extractChannelAssetStorageKey(candidateUrl);
+        if (storageKey) {
+          const inspected = await inspectAndValidateMediaObject(
+            storage,
+            storageKey,
+            "image",
+            undefined
+          );
+          if (inspected.fileSizeBytes > maxImageBytes) {
+            throw new TRPCError({
+              code: "BAD_REQUEST",
+              message: "Uploaded image exceeds maximum allowed size.",
+            });
+          }
+        }
+      }
+
       return await db.updateChannelForUser(ctx.user.id, input);
     } catch (error) {
+      if (error instanceof MediaValidationError) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: error.message });
+      }
       if (error instanceof Error) {
+        if (error.message === "ASSET_NOT_READY") {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "Uploaded asset has not been finalized or is empty.",
+          });
+        }
         if (error.message === "CHANNEL_NOT_FOUND") {
           throw new TRPCError({ code: "NOT_FOUND", message: "Channel not found." });
         }

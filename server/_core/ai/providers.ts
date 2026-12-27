@@ -1,5 +1,5 @@
 import type { ZodType } from "zod";
-import { ENV } from "../env";
+import { ENV, readRuntimeEnv, type RuntimeEnvSource } from "../env";
 import { invokeLLM, LLMHttpError } from "../llm";
 
 export type AIProviderId = "openai" | "gemini" | "manus";
@@ -142,7 +142,7 @@ class OpenAIProvider implements AIProvider {
       return { ok: false, code: "AI_NOT_CONFIGURED", provider: this.id, message: UNAVAILABLE_MESSAGE };
     }
 
-    const model = process.env.OPENAI_MODEL?.trim() || "gpt-4o-mini";
+    const model = readRuntimeEnv().openaiModel || "gpt-4o-mini";
     const messages = [
       ...(request.systemPrompt ? [{ role: "system", content: request.systemPrompt }] : []),
       { role: "user", content: request.prompt },
@@ -214,7 +214,7 @@ class GeminiProvider implements AIProvider {
       return { ok: false, code: "AI_NOT_CONFIGURED", provider: this.id, message: UNAVAILABLE_MESSAGE };
     }
 
-    const model = process.env.GEMINI_MODEL?.trim() || "gemini-2.0-flash";
+    const model = readRuntimeEnv().geminiModel || "gemini-2.0-flash";
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 
     const generationConfig: Record<string, unknown> = {
@@ -374,7 +374,42 @@ export function resolveAIProvider(preferred?: AIProviderId): AIProvider | null {
   return list.find((provider) => provider.isAvailable()) ?? null;
 }
 
-export function getAIStatus(): AIStatus {
+export function getAIStatus(envSource?: RuntimeEnvSource): AIStatus {
+  if (envSource && !customProvidersOverride) {
+    const runtime = readRuntimeEnv(envSource);
+    const providers: AIProviderInfo[] = [
+      {
+        id: "openai",
+        label: "OpenAI",
+        configured: runtime.openaiApiKey.trim().length > 0,
+        priority: 1,
+      },
+      {
+        id: "gemini",
+        label: "Google Gemini",
+        configured: runtime.geminiApiKey.trim().length > 0,
+        priority: 2,
+      },
+      {
+        id: "manus",
+        label: "Manus AI",
+        configured:
+          runtime.forgeApiUrl.trim().length > 0 && runtime.forgeApiKey.trim().length > 0,
+        priority: 3,
+      },
+    ];
+    const active = providers.find((provider) => provider.configured) ?? null;
+
+    return {
+      configured: active !== null,
+      activeProvider: active?.id ?? null,
+      providers,
+      message: active
+        ? `AI features ready using ${active.label}.`
+        : UNAVAILABLE_MESSAGE,
+    };
+  }
+
   const providers: AIProviderInfo[] = getAIProviders().map((provider) => ({
     id: provider.id,
     label: provider.label,

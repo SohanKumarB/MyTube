@@ -11,7 +11,12 @@ import {
   type Video,
 } from "../drizzle/schema";
 import { normalizeHandle } from "./_core/localAuth";
-import { getDb, videoWithChannelSelection, type VideoWithChannel } from "./db";
+import { resolveDbHandle } from "./dbAdapter";
+import { videoWithChannelSelection, type VideoWithChannel } from "./dbCore";
+
+async function getDb() {
+  return (await resolveDbHandle()).drizzle;
+}
 
 export class SocialError extends Error {
   readonly code: "NOT_FOUND" | "FORBIDDEN" | "BAD_REQUEST";
@@ -421,51 +426,38 @@ export async function deleteVideoComment(
   commentId: number,
   user: User
 ): Promise<{ deletedCount: number; videoId: number; totalCount: number }> {
-  const db = await getDb();
+  const { drizzle: db, raw } = await resolveDbHandle();
 
-  return db.transaction((tx) => {
-    const existing = tx
-      .select()
-      .from(comments)
-      .where(eq(comments.id, commentId))
-      .limit(1)
-      .all()[0];
+  const existing = (
+    await db.select().from(comments).where(eq(comments.id, commentId)).limit(1)
+  )[0];
 
-    if (!existing) {
-      throw new SocialError("NOT_FOUND", "Comment not found.");
-    }
+  if (!existing) {
+    throw new SocialError("NOT_FOUND", "Comment not found.");
+  }
 
-    if (existing.userId !== user.id && user.role !== "admin") {
-      throw new SocialError(
-        "FORBIDDEN",
-        "Only the comment owner or an administrator can delete this comment."
-      );
-    }
+  if (existing.userId !== user.id && user.role !== "admin") {
+    throw new SocialError(
+      "FORBIDDEN",
+      "Only the comment owner or an administrator can delete this comment."
+    );
+  }
 
-    const deletedReplies = tx
-      .delete(comments)
-      .where(eq(comments.parentId, commentId))
-      .returning({ id: comments.id })
-      .all();
+  const [repliesRes, mainRes] = await raw.batch([
+    { sql: `DELETE FROM comments WHERE parentId = ?`, params: [commentId] },
+    { sql: `DELETE FROM comments WHERE id = ?`, params: [commentId] },
+  ]);
 
-    const deletedMain = tx
-      .delete(comments)
-      .where(eq(comments.id, commentId))
-      .returning({ id: comments.id })
-      .all();
+  const [totalRow] = await db
+    .select({ count: sql<number>`COUNT(*)`.mapWith(Number) })
+    .from(comments)
+    .where(eq(comments.videoId, existing.videoId));
 
-    const [totalRow] = tx
-      .select({ count: sql<number>`COUNT(*)`.mapWith(Number) })
-      .from(comments)
-      .where(eq(comments.videoId, existing.videoId))
-      .all();
-
-    return {
-      deletedCount: deletedReplies.length + deletedMain.length,
-      videoId: existing.videoId,
-      totalCount: totalRow?.count ?? 0,
-    };
-  });
+  return {
+    deletedCount: (repliesRes?.changes ?? 0) + (mainRes?.changes ?? 0),
+    videoId: existing.videoId,
+    totalCount: totalRow?.count ?? 0,
+  };
 }
 
 // ============================================================================

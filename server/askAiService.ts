@@ -1,4 +1,3 @@
-import crypto from "node:crypto";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import {
   AI_CONSENT_PURPOSE,
@@ -37,7 +36,8 @@ import {
 } from "./aiArtifactSchemas";
 import { AiDbError, extractSafeSearchTokens } from "./aiDb";
 import { assertReadableVideo, TranscriptDbError } from "./transcriptDb";
-import { getDb, getSqliteClient } from "./db";
+import { resolveDbHandle, type RawDbClient } from "./dbAdapter";
+import { readRuntimeEnv, type RuntimeEnvSource } from "./_core/env";
 
 export const ASK_AI_TIMEOUT_MS = 25_000;
 export const ASK_AI_MAX_CONTEXT_CHARS = 10_000;
@@ -197,7 +197,7 @@ function normalizeForCacheKey(raw: string): string {
   return raw.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
-function buildAskAiCacheKey(options: {
+async function buildAskAiCacheKey(options: {
   videoPublicId: string;
   durationSeconds: number;
   transcriptId: number;
@@ -207,7 +207,8 @@ function buildAskAiCacheKey(options: {
   providerLabel: string;
   question: string;
   history: readonly AskAiHistoryTurn[];
-}): string {
+  envSource?: RuntimeEnvSource;
+}): Promise<string> {
   const normalizedHistory = options.history
     .map(
       (turn) =>
@@ -215,8 +216,9 @@ function buildAskAiCacheKey(options: {
     )
     .join("\n---\n");
 
+  const env = readRuntimeEnv(options.envSource);
   const payload = JSON.stringify([
-    process.env.DATABASE_URL ?? "",
+    env.databaseUrl,
     options.videoPublicId,
     options.durationSeconds,
     options.transcriptId,
@@ -224,12 +226,21 @@ function buildAskAiCacheKey(options: {
     options.contentHash,
     options.providerId,
     options.providerLabel,
-    process.env.OPENAI_MODEL?.trim() ?? "",
-    process.env.GEMINI_MODEL?.trim() ?? "",
+    env.openaiModel,
+    env.geminiModel,
     normalizeForCacheKey(options.question),
     normalizedHistory,
   ]);
-  return crypto.createHash("sha256").update(payload).digest("hex");
+  const digest = await globalThis.crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(payload)
+  );
+  const bytes = new Uint8Array(digest);
+  let hex = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    hex += bytes[i]!.toString(16).padStart(2, "0");
+  }
+  return hex;
 }
 
 function extractMeaningfulTokens(rawText: string, maxTokens = 12): string[] {
@@ -283,22 +294,23 @@ function pickRepresentativePositions(totalCount: number, maxCount: number): numb
   return positions;
 }
 
-function loadTimestampedContextWindows(
-  sqlite: NonNullable<ReturnType<typeof getSqliteClient>>,
+async function loadTimestampedContextWindows(
+  raw: RawDbClient,
   videoId: number,
   allSegments: VideoTranscriptSegment[],
   question: string,
   history: readonly AskAiHistoryTurn[] = []
-): RetrievedPassageWindow[] {
+): Promise<RetrievedPassageWindow[]> {
   if (allSegments.length === 0) return [];
 
   const meaningfulQuestionTokens = extractMeaningfulTokens(question, 12);
   const primaryQuery = buildAskAiFtsOrQuery(question, history, meaningfulQuestionTokens.length < 2);
   let hitCueIndexes: number[] = [];
 
-  const queryFtsCues = (ftsOrQuery: string | null): number[] => {
+  const queryFtsCues = async (ftsOrQuery: string | null): Promise<number[]> => {
     if (!ftsOrQuery) return [];
-    const ftsStmt = sqlite.prepare(`
+    const rows = await raw.all<{ cueIndex: number }>(
+      `
       SELECT s.cueIndex AS cueIndex
       FROM video_transcript_segment_fts
       INNER JOIN video_transcript_segments s ON s.id = video_transcript_segment_fts.segmentId
@@ -306,16 +318,17 @@ function loadTimestampedContextWindows(
         AND video_transcript_segment_fts MATCH ?
       ORDER BY bm25(video_transcript_segment_fts) ASC, s.cueIndex ASC
       LIMIT ?
-    `);
-    const rows = ftsStmt.all(videoId, ftsOrQuery, ASK_AI_MAX_PASSAGES) as Array<{ cueIndex: number }>;
+    `,
+      [videoId, ftsOrQuery, ASK_AI_MAX_PASSAGES]
+    );
     return rows.map((r) => r.cueIndex);
   };
 
-  hitCueIndexes = queryFtsCues(primaryQuery);
+  hitCueIndexes = await queryFtsCues(primaryQuery);
   if (hitCueIndexes.length === 0 && history.length > 0 && meaningfulQuestionTokens.length >= 2) {
     const expandedQuery = buildAskAiFtsOrQuery(question, history, true);
     if (expandedQuery !== primaryQuery) {
-      hitCueIndexes = queryFtsCues(expandedQuery);
+      hitCueIndexes = await queryFtsCues(expandedQuery);
     }
   }
 
@@ -503,7 +516,7 @@ async function loadSupplementalArtifactContext(
   videoId: number,
   transcript: VideoTranscript
 ): Promise<string | null> {
-  const db = await getDb();
+  const { drizzle: db } = await resolveDbHandle();
   const rows = await db
     .select()
     .from(videoAiArtifacts)
@@ -850,7 +863,7 @@ async function verifyAskAiSnapshotAndConsent(
     contentHash: string;
   }
 ): Promise<{ video: Video; transcript: VideoTranscript }> {
-  const db = await getDb();
+  const { drizzle: db } = await resolveDbHandle();
   const [video] = await db
     .select()
     .from(videos)
@@ -960,7 +973,7 @@ export async function askVideoWithAi(
     contentHash: initial.transcript.contentHash,
   };
 
-  const cacheKey = buildAskAiCacheKey({
+  const cacheKey = await buildAskAiCacheKey({
     videoPublicId: initial.video.publicId,
     durationSeconds: initial.video.durationSeconds,
     transcriptId: initial.transcript.id,
@@ -977,7 +990,7 @@ export async function askVideoWithAi(
     return cachedHit;
   }
 
-  const db = await getDb();
+  const { drizzle: db, raw } = await resolveDbHandle();
   let windows: RetrievedPassageWindow[] = [];
   let maxDurationSeconds = initial.video.durationSeconds;
 
@@ -992,10 +1005,9 @@ export async function askVideoWithAi(
       maxDurationSeconds = Math.ceil(allSegments[allSegments.length - 1]!.endMs / 1000);
     }
 
-    const sqlite = getSqliteClient();
-    if (sqlite && allSegments.length > 0) {
-      windows = loadTimestampedContextWindows(
-        sqlite,
+    if (allSegments.length > 0) {
+      windows = await loadTimestampedContextWindows(
+        raw,
         initial.video.id,
         allSegments,
         input.question,

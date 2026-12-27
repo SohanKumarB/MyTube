@@ -1,7 +1,7 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import * as activityDb from "../activityDb";
-import { checkRateLimit } from "../_core/rateLimit";
+import { checkRateLimitDistributed } from "../_core/rateLimit";
 import { protectedProcedure, publicProcedure, router } from "../_core/trpc";
 import { SocialError } from "../socialDb";
 
@@ -68,7 +68,7 @@ export const playlistRouter = router({
       })
     )
     .mutation(async ({ input, ctx }) => {
-      const rate = checkRateLimit(`user:${ctx.user.id}`, {
+      const rate = await checkRateLimitDistributed(`user:${ctx.user.id}`, {
         keyPrefix: "playlist-write",
         maxRequests: 30,
         windowMs: 60_000,
@@ -130,7 +130,7 @@ export const playlistRouter = router({
       })
     )
     .mutation(async ({ input, ctx }) => {
-      const rate = checkRateLimit(`user:${ctx.user.id}`, {
+      const rate = await checkRateLimitDistributed(`user:${ctx.user.id}`, {
         keyPrefix: "playlist-item-write",
         maxRequests: 60,
         windowMs: 60_000,

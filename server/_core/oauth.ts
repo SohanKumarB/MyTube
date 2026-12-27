@@ -1,8 +1,9 @@
 import { COOKIE_NAME, ONE_YEAR_MS, OAUTH_STATE_COOKIE, decodeOAuthState } from "@shared/const";
 import { parse as parseCookieHeader } from "cookie";
 import type { Express, Request, Response } from "express";
-import * as db from "../db";
+import * as db from "../dbCore";
 import { getSessionCookieOptions } from "./cookies";
+import { recordRegisteredSessionToken } from "./localAuth";
 import { sdk } from "./sdk";
 
 function getQueryParam(req: Request, key: string): string | undefined {
@@ -47,11 +48,22 @@ export function registerOAuthRoutes(app: Express) {
         loginMethod: userInfo.loginMethod ?? userInfo.platform ?? null,
         lastSignedIn: new Date(),
       });
+      const persistedUser = await db.getUserByOpenId(userInfo.openId);
+      if (!persistedUser) {
+        res.status(500).json({ error: "Failed to persist authenticated user" });
+        return;
+      }
 
       const sessionToken = await sdk.createSessionToken(userInfo.openId, {
         name: userInfo.name || "",
         expiresInMs: ONE_YEAR_MS,
+        jti: globalThis.crypto.randomUUID(),
       });
+      await recordRegisteredSessionToken(
+        persistedUser.id,
+        sessionToken,
+        new Date(Date.now() + ONE_YEAR_MS)
+      );
 
       const cookieOptions = getSessionCookieOptions(req);
       res.cookie(COOKIE_NAME, sessionToken, { ...cookieOptions, maxAge: ONE_YEAR_MS });

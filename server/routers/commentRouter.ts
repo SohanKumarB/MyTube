@@ -1,6 +1,6 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
-import { checkRateLimit } from "../_core/rateLimit";
+import { checkRateLimitDistributed } from "../_core/rateLimit";
 import { protectedProcedure, publicProcedure, router } from "../_core/trpc";
 import * as socialDb from "../socialDb";
 
@@ -47,7 +47,7 @@ export const commentRouter = router({
       })
     )
     .mutation(async ({ input, ctx }) => {
-      const rate = checkRateLimit(`user:${ctx.user.id}`, {
+      const rate = await checkRateLimitDistributed(`user:${ctx.user.id}`, {
         keyPrefix: "comment-create",
         maxRequests: 30,
         windowMs: 60_000,

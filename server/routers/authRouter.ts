@@ -8,10 +8,10 @@ import {
   revokeLocalSession,
   SESSION_DURATION_MS,
 } from "../_core/localAuth";
-import { checkRateLimit, getClientKey } from "../_core/rateLimit";
+import { checkRateLimitDistributed, getClientKey } from "../_core/rateLimit";
 import { sdk } from "../_core/sdk";
 import { publicProcedure, router } from "../_core/trpc";
-import * as db from "../db";
+import * as db from "../dbCore";
 
 const registerSchema = z.object({
   name: z.string().trim().min(2, "Display name must be at least 2 characters").max(60),
@@ -40,7 +40,7 @@ export const authRouter = router({
   me: publicProcedure.query((opts) => opts.ctx.user),
 
   register: publicProcedure.input(registerSchema).mutation(async ({ input, ctx }) => {
-    const rate = checkRateLimit(getClientKey(ctx.req), {
+    const rate = await checkRateLimitDistributed(ctx.platform?.clientIp ?? getClientKey(ctx.req), {
       keyPrefix: "auth-register",
       maxRequests: 20,
       windowMs: 15 * 60 * 1000,
@@ -53,13 +53,24 @@ export const authRouter = router({
     }
 
     try {
-      const { user, channel } = await db.registerLocalUser(input);
-      const session = await createLocalSession(user.id, SESSION_DURATION_MS);
-      const cookieOptions = getSessionCookieOptions(ctx.req);
-      ctx.res.cookie(COOKIE_NAME, session.token, {
-        ...cookieOptions,
-        maxAge: SESSION_DURATION_MS,
-      });
+      const { user, channel } = await db.registerLocalUser(input, ctx.platform?.db);
+      const session = await createLocalSession(
+        user.id,
+        SESSION_DURATION_MS,
+        ctx.platform?.db
+      );
+      if (ctx.platform) {
+        ctx.platform.setCookie(COOKIE_NAME, session.token, {
+          ...ctx.platform.getSessionCookieOptions(),
+          maxAgeMs: SESSION_DURATION_MS,
+        });
+      } else {
+        const cookieOptions = getSessionCookieOptions(ctx.req);
+        ctx.res.cookie(COOKIE_NAME, session.token, {
+          ...cookieOptions,
+          maxAge: SESSION_DURATION_MS,
+        });
+      }
 
       return { user, channel };
     } catch (error) {
@@ -91,7 +102,7 @@ export const authRouter = router({
   }),
 
   login: publicProcedure.input(loginSchema).mutation(async ({ input, ctx }) => {
-    const rate = checkRateLimit(getClientKey(ctx.req), {
+    const rate = await checkRateLimitDistributed(ctx.platform?.clientIp ?? getClientKey(ctx.req), {
       keyPrefix: "auth-login",
       maxRequests: 25,
       windowMs: 15 * 60 * 1000,
@@ -103,7 +114,7 @@ export const authRouter = router({
       });
     }
 
-    const result = await db.authenticateLocalUser(input);
+    const result = await db.authenticateLocalUser(input, ctx.platform?.db);
     if (!result) {
       throw new TRPCError({
         code: "UNAUTHORIZED",
@@ -111,21 +122,36 @@ export const authRouter = router({
       });
     }
 
-    const session = await createLocalSession(result.user.id, SESSION_DURATION_MS);
-    const cookieOptions = getSessionCookieOptions(ctx.req);
-    ctx.res.cookie(COOKIE_NAME, session.token, {
-      ...cookieOptions,
-      maxAge: SESSION_DURATION_MS,
-    });
+    const session = await createLocalSession(
+      result.user.id,
+      SESSION_DURATION_MS,
+      ctx.platform?.db
+    );
+    if (ctx.platform) {
+      ctx.platform.setCookie(COOKIE_NAME, session.token, {
+        ...ctx.platform.getSessionCookieOptions(),
+        maxAgeMs: SESSION_DURATION_MS,
+      });
+    } else {
+      const cookieOptions = getSessionCookieOptions(ctx.req);
+      ctx.res.cookie(COOKIE_NAME, session.token, {
+        ...cookieOptions,
+        maxAge: SESSION_DURATION_MS,
+      });
+    }
 
     return result;
   }),
 
   logout: publicProcedure.mutation(async ({ ctx }) => {
     const token = sdk.extractSessionToken(ctx.req);
-    await revokeLocalSession(token);
-    const cookieOptions = getSessionCookieOptions(ctx.req);
-    ctx.res.clearCookie(COOKIE_NAME, { ...cookieOptions, maxAge: -1 });
+    await revokeLocalSession(token, ctx.platform?.db);
+    if (ctx.platform) {
+      ctx.platform.clearCookie(COOKIE_NAME, ctx.platform.getSessionCookieOptions());
+    } else {
+      const cookieOptions = getSessionCookieOptions(ctx.req);
+      ctx.res.clearCookie(COOKIE_NAME, { ...cookieOptions, maxAge: -1 });
+    }
     return {
       success: true,
     } as const;

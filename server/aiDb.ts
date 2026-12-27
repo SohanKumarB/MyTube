@@ -20,8 +20,8 @@ import {
   type VideoTranscriptSegment,
 } from "../drizzle/schema";
 import { getAIStatus, resolveAIProvider, type AIProviderId } from "./_core/ai";
-import { checkRateLimit } from "./_core/rateLimit";
-import { getDb, getSqliteClient } from "./db";
+import { checkRateLimitDistributed } from "./_core/rateLimit";
+import { isSqliteUniqueError, resolveDbHandle, type RawDbClient, type SqlStatement } from "./dbAdapter";
 import { assertReadableVideo, TranscriptDbError } from "./transcriptDb";
 
 export const MAX_AI_ENQUEUES_PER_USER_HOUR = 20;
@@ -42,11 +42,7 @@ export class AiDbError extends Error {
 }
 
 function isSqliteUniqueConstraintError(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false;
-  const err = error as { code?: string; message?: string; cause?: { code?: string; message?: string } };
-  const code = err.code ?? err.cause?.code ?? "";
-  const msg = err.message ?? err.cause?.message ?? "";
-  return code === "SQLITE_CONSTRAINT_UNIQUE" || msg.includes("UNIQUE constraint failed");
+  return isSqliteUniqueError(error);
 }
 
 export type ConsentVerifyFailureReason =
@@ -229,7 +225,7 @@ export async function enqueueAiArtifactJob(
   }
 ): Promise<VideoAiJob> {
   if (!input.bypassRateLimit) {
-    const rate = checkRateLimit(`user:${actor.id}`, {
+    const rate = await checkRateLimitDistributed(`user:${actor.id}`, {
       keyPrefix: "ai-job-enqueue",
       maxRequests: MAX_AI_ENQUEUES_PER_USER_HOUR,
       windowMs: 60 * 60 * 1000,
@@ -242,129 +238,122 @@ export async function enqueueAiArtifactJob(
     }
   }
 
-  const db = await getDb();
+  const { drizzle: db } = await resolveDbHandle();
 
   try {
-    return db.transaction((tx) => {
-      const video = tx
-        .select()
-        .from(videos)
-        .where(eq(videos.publicId, input.videoPublicId))
-        .limit(1)
-        .all()[0];
+    const [video] = await db
+      .select()
+      .from(videos)
+      .where(eq(videos.publicId, input.videoPublicId))
+      .limit(1);
 
-      if (!video) {
-        throw new AiDbError("NOT_FOUND", "Video not found.");
-      }
-      if (video.userId !== actor.id) {
-        throw new AiDbError("FORBIDDEN", "Only the video creator can generate AI artifacts.");
-      }
-      if (video.status === "blocked") {
-        throw new AiDbError("FORBIDDEN", "Blocked videos cannot be processed by AI.");
-      }
-      if (video.status !== "ready") {
-        throw new AiDbError("BAD_REQUEST", "Video must finish processing before AI generation.");
-      }
+    if (!video) {
+      throw new AiDbError("NOT_FOUND", "Video not found.");
+    }
+    if (video.userId !== actor.id) {
+      throw new AiDbError("FORBIDDEN", "Only the video creator can generate AI artifacts.");
+    }
+    if (video.status === "blocked") {
+      throw new AiDbError("FORBIDDEN", "Blocked videos cannot be processed by AI.");
+    }
+    if (video.status !== "ready") {
+      throw new AiDbError("BAD_REQUEST", "Video must finish processing before AI generation.");
+    }
 
-      const transcript = tx
-        .select()
-        .from(videoTranscripts)
-        .where(eq(videoTranscripts.videoId, video.id))
-        .limit(1)
-        .all()[0];
+    const [transcript] = await db
+      .select()
+      .from(videoTranscripts)
+      .where(eq(videoTranscripts.videoId, video.id))
+      .limit(1);
 
-      if (!transcript) {
-        throw new AiDbError(
-          "BAD_REQUEST",
-          "Upload or paste a transcript before generating AI artifacts."
-        );
-      }
-
-      const consentCheck = evaluateConsentStatus(video, transcript);
-      if (!consentCheck.ok) {
-        throw new AiDbError("FORBIDDEN", consentCheck.message);
-      }
-
-      const requiresExternalProvider = !(
-        input.artifactType === "chapters" && !transcript.hasTimestamps
+    if (!transcript) {
+      throw new AiDbError(
+        "BAD_REQUEST",
+        "Upload or paste a transcript before generating AI artifacts."
       );
-      if (
-        input.requireConfiguredProvider &&
-        requiresExternalProvider &&
-        !resolveAIProvider(input.preferredProvider)
-      ) {
-        throw new AiDbError(
-          "BAD_REQUEST",
-          input.preferredProvider
-            ? `Requested AI provider (${input.preferredProvider}) is not configured.`
-            : "No external AI provider is configured."
-        );
-      }
+    }
 
-      const activeUserJobs = tx
-        .select({ id: videoAiJobs.id })
-        .from(videoAiJobs)
-        .where(
-          and(
-            eq(videoAiJobs.requestedByUserId, actor.id),
-            inArray(videoAiJobs.status, ["queued", "processing"])
-          )
+    const consentCheck = evaluateConsentStatus(video, transcript);
+    if (!consentCheck.ok) {
+      throw new AiDbError("FORBIDDEN", consentCheck.message);
+    }
+
+    const requiresExternalProvider = !(
+      input.artifactType === "chapters" && !transcript.hasTimestamps
+    );
+    if (
+      input.requireConfiguredProvider &&
+      requiresExternalProvider &&
+      !resolveAIProvider(input.preferredProvider)
+    ) {
+      throw new AiDbError(
+        "BAD_REQUEST",
+        input.preferredProvider
+          ? `Requested AI provider (${input.preferredProvider}) is not configured.`
+          : "No external AI provider is configured."
+      );
+    }
+
+    const activeUserJobs = await db
+      .select({ id: videoAiJobs.id })
+      .from(videoAiJobs)
+      .where(
+        and(
+          eq(videoAiJobs.requestedByUserId, actor.id),
+          inArray(videoAiJobs.status, ["queued", "processing"])
         )
-        .all();
+      );
 
-      if (activeUserJobs.length >= MAX_ACTIVE_AI_JOBS_PER_USER) {
-        throw new AiDbError(
-          "TOO_MANY_REQUESTS",
-          `You already have ${MAX_ACTIVE_AI_JOBS_PER_USER} active AI generation jobs in progress.`
-        );
-      }
+    if (activeUserJobs.length >= MAX_ACTIVE_AI_JOBS_PER_USER) {
+      throw new AiDbError(
+        "TOO_MANY_REQUESTS",
+        `You already have ${MAX_ACTIVE_AI_JOBS_PER_USER} active AI generation jobs in progress.`
+      );
+    }
 
-      const existingActive = tx
-        .select()
-        .from(videoAiJobs)
-        .where(
-          and(
-            eq(videoAiJobs.videoId, video.id),
-            eq(videoAiJobs.artifactType, input.artifactType),
-            inArray(videoAiJobs.status, ["queued", "processing"])
-          )
+    const [existingActive] = await db
+      .select()
+      .from(videoAiJobs)
+      .where(
+        and(
+          eq(videoAiJobs.videoId, video.id),
+          eq(videoAiJobs.artifactType, input.artifactType),
+          inArray(videoAiJobs.status, ["queued", "processing"])
         )
-        .limit(1)
-        .all()[0];
+      )
+      .limit(1);
 
-      if (existingActive) {
-        throw new AiDbError(
-          "CONFLICT",
-          `A ${input.artifactType} job is already queued or running for this video.`
-        );
-      }
+    if (existingActive) {
+      throw new AiDbError(
+        "CONFLICT",
+        `A ${input.artifactType} job is already queued or running for this video.`
+      );
+    }
 
-      const now = new Date();
-      const [created] = tx
-        .insert(videoAiJobs)
-        .values({
-          publicId: nanoid(16),
-          videoId: video.id,
-          transcriptId: transcript.id,
-          requestedByUserId: actor.id,
-          artifactType: input.artifactType,
-          transcriptVersion: transcript.version,
-          transcriptContentHash: transcript.contentHash,
-          status: "queued",
-          provider: input.preferredProvider ?? null,
-          attempts: 0,
-          createdAt: now,
-          updatedAt: now,
-        })
-        .returning()
-        .all();
+    const now = new Date();
+    const [created] = await db
+      .insert(videoAiJobs)
+      .values({
+        publicId: nanoid(16),
+        videoId: video.id,
+        transcriptId: transcript.id,
+        requestedByUserId: actor.id,
+        artifactType: input.artifactType,
+        transcriptVersion: transcript.version,
+        transcriptContentHash: transcript.contentHash,
+        status: "queued",
+        provider: input.preferredProvider ?? null,
+        attempts: 0,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning();
 
-      if (!created) {
-        throw new Error("Failed to enqueue AI job.");
-      }
+    if (!created) {
+      throw new Error("Failed to enqueue AI job.");
+    }
 
-      return created;
-    });
+    return created;
   } catch (error) {
     if (error instanceof AiDbError) throw error;
     if (isSqliteUniqueConstraintError(error)) {
@@ -377,6 +366,74 @@ export async function enqueueAiArtifactJob(
   }
 }
 
+async function claimCandidateAiJob(
+  candidate: VideoAiJob | undefined,
+  leaseOwner: string
+): Promise<ClaimedAiJob | null> {
+  if (!candidate) {
+    return null;
+  }
+
+  const { drizzle: db } = await resolveDbHandle();
+  const now = new Date();
+  const [claimed] = await db
+    .update(videoAiJobs)
+    .set({
+      status: "processing",
+      leaseOwner,
+      lockedAt: now,
+      startedAt: candidate.startedAt ?? now,
+      attempts: candidate.attempts + 1,
+      errorCode: null,
+      errorMessage: null,
+      updatedAt: now,
+    })
+    .where(and(eq(videoAiJobs.id, candidate.id), eq(videoAiJobs.status, "queued")))
+    .returning();
+
+  if (!claimed) {
+    return null;
+  }
+
+  const [video] = await db
+    .select()
+    .from(videos)
+    .where(eq(videos.id, claimed.videoId))
+    .limit(1);
+
+  const [transcript] = await db
+    .select()
+    .from(videoTranscripts)
+    .where(eq(videoTranscripts.id, claimed.transcriptId))
+    .limit(1);
+
+  if (!video || !transcript) {
+    await db
+      .update(videoAiJobs)
+      .set({
+        status: "cancelled",
+        errorCode: "TRANSCRIPT_CHANGED",
+        errorMessage: "Referenced video or transcript no longer exists.",
+        leaseOwner: null,
+        lockedAt: null,
+        completedAt: now,
+        updatedAt: now,
+      })
+      .where(and(eq(videoAiJobs.id, claimed.id), eq(videoAiJobs.leaseOwner, leaseOwner)));
+    return null;
+  }
+
+  const segments = transcript.hasTimestamps
+    ? await db
+        .select()
+        .from(videoTranscriptSegments)
+        .where(eq(videoTranscriptSegments.transcriptId, transcript.id))
+        .orderBy(asc(videoTranscriptSegments.cueIndex))
+    : [];
+
+  return { job: claimed, video, transcript, segments };
+}
+
 /**
  * Atomically claims the oldest queued job under the provided leaseOwner token.
  */
@@ -384,85 +441,41 @@ export async function claimNextQueuedAiJob(
   leaseOwner: string,
   maxAttempts: number = MAX_AI_JOB_ATTEMPTS
 ): Promise<ClaimedAiJob | null> {
-  const db = await getDb();
+  const { drizzle: db } = await resolveDbHandle();
 
-  return db.transaction((tx) => {
-    const candidate = tx
-      .select()
-      .from(videoAiJobs)
-      .where(
-        and(eq(videoAiJobs.status, "queued"), lt(videoAiJobs.attempts, maxAttempts))
+  const [candidate] = await db
+    .select()
+    .from(videoAiJobs)
+    .where(and(eq(videoAiJobs.status, "queued"), lt(videoAiJobs.attempts, maxAttempts)))
+    .orderBy(asc(videoAiJobs.createdAt), asc(videoAiJobs.id))
+    .limit(1);
+
+  return claimCandidateAiJob(candidate, leaseOwner);
+}
+
+/**
+ * Atomically claims a specific queued job by publicId (used by Cloudflare Queue consumers).
+ */
+export async function claimQueuedAiJobByPublicId(
+  jobPublicId: string,
+  leaseOwner: string,
+  maxAttempts: number = MAX_AI_JOB_ATTEMPTS
+): Promise<ClaimedAiJob | null> {
+  const { drizzle: db } = await resolveDbHandle();
+
+  const [candidate] = await db
+    .select()
+    .from(videoAiJobs)
+    .where(
+      and(
+        eq(videoAiJobs.publicId, jobPublicId),
+        eq(videoAiJobs.status, "queued"),
+        lt(videoAiJobs.attempts, maxAttempts)
       )
-      .orderBy(asc(videoAiJobs.createdAt), asc(videoAiJobs.id))
-      .limit(1)
-      .all()[0];
+    )
+    .limit(1);
 
-    if (!candidate) {
-      return null;
-    }
-
-    const now = new Date();
-    const claimed = tx
-      .update(videoAiJobs)
-      .set({
-        status: "processing",
-        leaseOwner,
-        lockedAt: now,
-        startedAt: candidate.startedAt ?? now,
-        attempts: candidate.attempts + 1,
-        errorCode: null,
-        errorMessage: null,
-        updatedAt: now,
-      })
-      .where(and(eq(videoAiJobs.id, candidate.id), eq(videoAiJobs.status, "queued")))
-      .returning()
-      .all()[0];
-
-    if (!claimed) {
-      return null;
-    }
-
-    const video = tx
-      .select()
-      .from(videos)
-      .where(eq(videos.id, claimed.videoId))
-      .limit(1)
-      .all()[0];
-
-    const transcript = tx
-      .select()
-      .from(videoTranscripts)
-      .where(eq(videoTranscripts.id, claimed.transcriptId))
-      .limit(1)
-      .all()[0];
-
-    if (!video || !transcript) {
-      tx.update(videoAiJobs)
-        .set({
-          status: "cancelled",
-          errorCode: "TRANSCRIPT_CHANGED",
-          errorMessage: "Referenced video or transcript no longer exists.",
-          leaseOwner: null,
-          lockedAt: null,
-          completedAt: now,
-          updatedAt: now,
-        })
-        .where(and(eq(videoAiJobs.id, claimed.id), eq(videoAiJobs.leaseOwner, leaseOwner)))
-        .run();
-      return null;
-    }
-
-    const segments = transcript.hasTimestamps
-      ? tx
-          .select()
-          .from(videoTranscriptSegments)
-          .where(eq(videoTranscriptSegments.transcriptId, transcript.id))
-          .orderBy(asc(videoTranscriptSegments.cueIndex))
-          .all()
-      : [];
-
-    return { job: claimed, video, transcript, segments };
-  });
+  return claimCandidateAiJob(candidate, leaseOwner);
 }
 
 /**
@@ -476,7 +489,7 @@ export async function verifyJobBeforeProviderRequest(
   | ({ ok: true } & VerifiedJobContext)
   | { ok: false; reason: ConsentVerifyFailureReason; message: string }
 > {
-  const db = await getDb();
+  const { drizzle: db } = await resolveDbHandle();
 
   const [job] = await db
     .select()
@@ -545,7 +558,7 @@ export async function verifyJobBeforeProviderRequest(
 }
 
 export async function renewAiJobLease(jobId: number, leaseOwner: string): Promise<boolean> {
-  const db = await getDb();
+  const { drizzle: db } = await resolveDbHandle();
   const now = new Date();
   const updated = await db
     .update(videoAiJobs)
@@ -576,128 +589,63 @@ export async function commitCompletedAiArtifact(input: {
   | { committed: true; artifactPublicId: string }
   | { committed: false; reason: ConsentVerifyFailureReason; message: string }
 > {
-  const db = await getDb();
+  const { drizzle: db, raw } = await resolveDbHandle();
 
-  return db.transaction((tx) => {
-    const job = tx
-      .select()
-      .from(videoAiJobs)
-      .where(eq(videoAiJobs.id, input.jobId))
-      .limit(1)
-      .all()[0];
+  const [job] = await db
+    .select()
+    .from(videoAiJobs)
+    .where(eq(videoAiJobs.id, input.jobId))
+    .limit(1);
 
-    if (!job) {
-      return {
-        committed: false,
-        reason: "LEASE_LOST",
-        message: "Job record no longer exists before completion.",
-      };
-    }
-    if (job.status === "cancelled") {
-      return {
-        committed: false,
-        reason: job.errorCode === "TRANSCRIPT_CHANGED" ? "TRANSCRIPT_CHANGED" : "CONSENT_REVOKED",
-        message: job.errorMessage ?? "AI generation job was cancelled.",
-      };
-    }
-    if (job.status !== "processing" || job.leaseOwner !== input.leaseOwner) {
-      return {
-        committed: false,
-        reason: "LEASE_LOST",
-        message: "Job lease expired or ownership changed before completion.",
-      };
-    }
+  if (!job) {
+    return {
+      committed: false,
+      reason: "LEASE_LOST",
+      message: "Job record no longer exists before completion.",
+    };
+  }
+  if (job.status === "cancelled") {
+    return {
+      committed: false,
+      reason: job.errorCode === "TRANSCRIPT_CHANGED" ? "TRANSCRIPT_CHANGED" : "CONSENT_REVOKED",
+      message: job.errorMessage ?? "AI generation job was cancelled.",
+    };
+  }
+  if (job.status !== "processing" || job.leaseOwner !== input.leaseOwner) {
+    return {
+      committed: false,
+      reason: "LEASE_LOST",
+      message: "Job lease expired or ownership changed before completion.",
+    };
+  }
 
-    const video = tx
-      .select()
-      .from(videos)
-      .where(eq(videos.id, job.videoId))
-      .limit(1)
-      .all()[0];
+  const [video] = await db
+    .select()
+    .from(videos)
+    .where(eq(videos.id, job.videoId))
+    .limit(1);
 
-    const transcript = tx
-      .select()
-      .from(videoTranscripts)
-      .where(eq(videoTranscripts.videoId, job.videoId))
-      .limit(1)
-      .all()[0];
+  const [transcript] = await db
+    .select()
+    .from(videoTranscripts)
+    .where(eq(videoTranscripts.videoId, job.videoId))
+    .limit(1);
 
-    const now = new Date();
-    const consent = evaluateConsentStatus(video, transcript, {
-      transcriptId: job.transcriptId,
-      transcriptVersion: job.transcriptVersion,
-      contentHash: job.transcriptContentHash,
-    });
+  const now = new Date();
+  const nowMs = now.getTime();
+  const consent = evaluateConsentStatus(video, transcript, {
+    transcriptId: job.transcriptId,
+    transcriptVersion: job.transcriptVersion,
+    contentHash: job.transcriptContentHash,
+  });
 
-    if (!consent.ok) {
-      tx.update(videoAiJobs)
-        .set({
-          status: "cancelled",
-          errorCode: consent.reason,
-          errorMessage: consent.message,
-          leaseOwner: null,
-          lockedAt: null,
-          completedAt: now,
-          updatedAt: now,
-        })
-        .where(
-          and(
-            eq(videoAiJobs.id, job.id),
-            eq(videoAiJobs.status, "processing"),
-            eq(videoAiJobs.leaseOwner, input.leaseOwner)
-          )
-        )
-        .run();
-
-      return {
-        committed: false,
-        reason: consent.reason,
-        message: consent.message,
-      };
-    }
-
-    const artifactPublicId = nanoid(16);
-    const savedArtifact = tx
-      .insert(videoAiArtifacts)
-      .values({
-        publicId: artifactPublicId,
-        videoId: consent.video.id,
-        transcriptId: consent.transcript.id,
-        artifactType: job.artifactType,
-        transcriptVersion: consent.transcript.version,
-        transcriptContentHash: consent.transcript.contentHash,
-        status: input.artifactStatus,
-        provider: input.provider,
-        model: input.model,
-        payloadJson: input.payloadJson,
-        generatedByUserId: job.requestedByUserId,
-        createdAt: now,
-        updatedAt: now,
-      })
-      .onConflictDoUpdate({
-        target: [videoAiArtifacts.videoId, videoAiArtifacts.artifactType],
-        set: {
-          transcriptId: consent.transcript.id,
-          transcriptVersion: consent.transcript.version,
-          transcriptContentHash: consent.transcript.contentHash,
-          status: input.artifactStatus,
-          provider: input.provider,
-          model: input.model,
-          payloadJson: input.payloadJson,
-          generatedByUserId: job.requestedByUserId,
-          updatedAt: now,
-        },
-      })
-      .returning({ publicId: videoAiArtifacts.publicId })
-      .all()[0];
-
-    tx.update(videoAiJobs)
+  if (!consent.ok) {
+    await db
+      .update(videoAiJobs)
       .set({
-        status: "completed",
-        provider: input.provider,
-        model: input.model,
-        errorCode: null,
-        errorMessage: null,
+        status: "cancelled",
+        errorCode: consent.reason,
+        errorMessage: consent.message,
         leaseOwner: null,
         lockedAt: null,
         completedAt: now,
@@ -709,14 +657,94 @@ export async function commitCompletedAiArtifact(input: {
           eq(videoAiJobs.status, "processing"),
           eq(videoAiJobs.leaseOwner, input.leaseOwner)
         )
-      )
-      .run();
+      );
 
     return {
-      committed: true,
-      artifactPublicId: savedArtifact?.publicId ?? artifactPublicId,
+      committed: false,
+      reason: consent.reason,
+      message: consent.message,
     };
-  });
+  }
+
+  const artifactPublicId = nanoid(16);
+  const batchResults = await raw.batch([
+    {
+      sql: `UPDATE video_ai_jobs
+            SET status = 'completed',
+                provider = ?,
+                model = ?,
+                errorCode = NULL,
+                errorMessage = NULL,
+                leaseOwner = NULL,
+                lockedAt = NULL,
+                completedAt = ?,
+                updatedAt = ?
+            WHERE id = ?
+              AND status = 'processing'
+              AND leaseOwner = ?`,
+      params: [input.provider, input.model, nowMs, nowMs, job.id, input.leaseOwner],
+    },
+    {
+      sql: `INSERT INTO video_ai_artifacts (
+              publicId, videoId, transcriptId, artifactType, transcriptVersion,
+              transcriptContentHash, status, provider, model, payloadJson,
+              generatedByUserId, createdAt, updatedAt
+            )
+            SELECT
+              ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+            FROM (SELECT 1)
+            WHERE changes() = 1
+            ON CONFLICT(videoId, artifactType) DO UPDATE SET
+              transcriptId = excluded.transcriptId,
+              transcriptVersion = excluded.transcriptVersion,
+              transcriptContentHash = excluded.transcriptContentHash,
+              status = excluded.status,
+              provider = excluded.provider,
+              model = excluded.model,
+              payloadJson = excluded.payloadJson,
+              generatedByUserId = excluded.generatedByUserId,
+              updatedAt = excluded.updatedAt`,
+      params: [
+        artifactPublicId,
+        consent.video.id,
+        consent.transcript.id,
+        job.artifactType,
+        consent.transcript.version,
+        consent.transcript.contentHash,
+        input.artifactStatus,
+        input.provider,
+        input.model,
+        input.payloadJson,
+        job.requestedByUserId,
+        nowMs,
+        nowMs,
+      ],
+    },
+  ]);
+
+  if (batchResults[0]?.changes !== 1) {
+    return {
+      committed: false,
+      reason: "LEASE_LOST",
+      message: "Job lease expired or ownership changed before completion.",
+    };
+  }
+
+  const [savedArtifact] = await db
+    .select({ publicId: videoAiArtifacts.publicId })
+    .from(videoAiArtifacts)
+    .where(
+      and(
+        eq(videoAiArtifacts.videoId, consent.video.id),
+        eq(videoAiArtifacts.artifactType, job.artifactType)
+      )
+    )
+    .limit(1);
+
+  return {
+    committed: true,
+    artifactPublicId: savedArtifact?.publicId ?? artifactPublicId,
+  };
 }
 
 /**
@@ -731,7 +759,7 @@ export async function finishOrRequeueOwnedAiJob(input: {
   provider?: string | null;
   model?: string | null;
 }): Promise<boolean> {
-  const db = await getDb();
+  const { drizzle: db } = await resolveDbHandle();
   const now = new Date();
   const updated = await db
     .update(videoAiJobs)
@@ -765,60 +793,71 @@ export async function recoverStaleProcessingAiJobs(
   staleAfterMs: number = DEFAULT_AI_JOB_LEASE_MS,
   maxAttempts: number = MAX_AI_JOB_ATTEMPTS
 ): Promise<{ requeued: number; failed: number }> {
-  const db = await getDb();
+  const { drizzle: db, raw } = await resolveDbHandle();
   const cutoff = new Date(Date.now() - Math.max(0, staleAfterMs));
-  const now = new Date();
+  const nowMs = Date.now();
 
-  return db.transaction((tx) => {
-    const stale = tx
-      .select()
-      .from(videoAiJobs)
-      .where(
-        and(
-          eq(videoAiJobs.status, "processing"),
-          or(sql`${videoAiJobs.lockedAt} IS NULL`, lt(videoAiJobs.lockedAt, cutoff))
-        )
+  const stale = await db
+    .select()
+    .from(videoAiJobs)
+    .where(
+      and(
+        eq(videoAiJobs.status, "processing"),
+        or(sql`${videoAiJobs.lockedAt} IS NULL`, lt(videoAiJobs.lockedAt, cutoff))
       )
-      .all();
+    );
 
-    let requeued = 0;
-    let failed = 0;
+  if (stale.length === 0) {
+    return { requeued: 0, failed: 0 };
+  }
 
-    for (const job of stale) {
-      if (job.attempts < maxAttempts) {
-        const res = tx
-          .update(videoAiJobs)
-          .set({
-            status: "queued",
-            leaseOwner: null,
-            lockedAt: null,
-            errorCode: "RECOVERED_AFTER_RESTART",
-            errorMessage: "Job recovered for retry after worker interruption.",
-            updatedAt: now,
-          })
-          .where(and(eq(videoAiJobs.id, job.id), eq(videoAiJobs.status, "processing")))
-          .run();
-        if (res.changes > 0) requeued += 1;
-      } else {
-        const res = tx
-          .update(videoAiJobs)
-          .set({
-            status: "failed",
-            leaseOwner: null,
-            lockedAt: null,
-            errorCode: "INTERRUPTED_MAX_ATTEMPTS",
-            errorMessage: "AI job exceeded maximum attempts after interruption.",
-            completedAt: now,
-            updatedAt: now,
-          })
-          .where(and(eq(videoAiJobs.id, job.id), eq(videoAiJobs.status, "processing")))
-          .run();
-        if (res.changes > 0) failed += 1;
-      }
+  const statements: SqlStatement[] = [];
+  const outcomes: Array<"requeued" | "failed"> = [];
+
+  for (const job of stale) {
+    if (job.attempts < maxAttempts) {
+      outcomes.push("requeued");
+      statements.push({
+        sql: `UPDATE video_ai_jobs
+              SET status = 'queued',
+                  leaseOwner = NULL,
+                  lockedAt = NULL,
+                  errorCode = 'RECOVERED_AFTER_RESTART',
+                  errorMessage = 'Job recovered for retry after worker interruption.',
+                  updatedAt = ?
+              WHERE id = ?
+                AND status = 'processing'`,
+        params: [nowMs, job.id],
+      });
+    } else {
+      outcomes.push("failed");
+      statements.push({
+        sql: `UPDATE video_ai_jobs
+              SET status = 'failed',
+                  leaseOwner = NULL,
+                  lockedAt = NULL,
+                  errorCode = 'INTERRUPTED_MAX_ATTEMPTS',
+                  errorMessage = 'AI job exceeded maximum attempts after interruption.',
+                  completedAt = ?,
+                  updatedAt = ?
+              WHERE id = ?
+                AND status = 'processing'`,
+        params: [nowMs, nowMs, job.id],
+      });
     }
+  }
 
-    return { requeued, failed };
-  });
+  const batchResults = await raw.batch(statements);
+  let requeued = 0;
+  let failed = 0;
+  for (let i = 0; i < batchResults.length; i += 1) {
+    if ((batchResults[i]?.changes ?? 0) > 0) {
+      if (outcomes[i] === "requeued") requeued += 1;
+      else failed += 1;
+    }
+  }
+
+  return { requeued, failed };
 }
 
 function parseStoredPayload(raw: string): unknown {
@@ -844,7 +883,7 @@ export async function getVideoAiArtifactsForViewer(
   currentTranscriptVersion: number | null;
   artifacts: VideoAiArtifactView[];
 }> {
-  const db = await getDb();
+  const { drizzle: db } = await resolveDbHandle();
   const [video] = await db
     .select()
     .from(videos)
@@ -927,45 +966,41 @@ export async function deleteVideoAiArtifacts(
   videoPublicId: string,
   artifactType?: AiArtifactType
 ): Promise<{ deletedCount: number }> {
-  const db = await getDb();
+  const { drizzle: db } = await resolveDbHandle();
 
-  return db.transaction((tx) => {
-    const video = tx
-      .select()
-      .from(videos)
-      .where(eq(videos.publicId, videoPublicId))
-      .limit(1)
-      .all()[0];
+  const [video] = await db
+    .select()
+    .from(videos)
+    .where(eq(videos.publicId, videoPublicId))
+    .limit(1);
 
-    if (!video) {
-      throw new AiDbError("NOT_FOUND", "Video not found.");
-    }
-    if (video.userId !== actor.id && actor.role !== "admin") {
-      throw new AiDbError("FORBIDDEN", "Only the creator or admin can delete AI artifacts.");
-    }
-    if (video.status === "blocked") {
-      throw new AiDbError("FORBIDDEN", "Blocked videos cannot be modified.");
-    }
+  if (!video) {
+    throw new AiDbError("NOT_FOUND", "Video not found.");
+  }
+  if (video.userId !== actor.id && actor.role !== "admin") {
+    throw new AiDbError("FORBIDDEN", "Only the creator or admin can delete AI artifacts.");
+  }
+  if (video.status === "blocked") {
+    throw new AiDbError("FORBIDDEN", "Blocked videos cannot be modified.");
+  }
 
-    const whereClause = artifactType
-      ? and(eq(videoAiArtifacts.videoId, video.id), eq(videoAiArtifacts.artifactType, artifactType))
-      : eq(videoAiArtifacts.videoId, video.id);
+  const whereClause = artifactType
+    ? and(eq(videoAiArtifacts.videoId, video.id), eq(videoAiArtifacts.artifactType, artifactType))
+    : eq(videoAiArtifacts.videoId, video.id);
 
-    const deleted = tx
-      .delete(videoAiArtifacts)
-      .where(whereClause)
-      .returning({ id: videoAiArtifacts.id })
-      .all();
+  const deleted = await db
+    .delete(videoAiArtifacts)
+    .where(whereClause)
+    .returning({ id: videoAiArtifacts.id });
 
-    return { deletedCount: deleted.length };
-  });
+  return { deletedCount: deleted.length };
 }
 
 export async function listVideoAiJobsForOwner(
   actor: User,
   videoPublicId: string
 ): Promise<VideoAiJob[]> {
-  const db = await getDb();
+  const { drizzle: db } = await resolveDbHandle();
   const [video] = await db
     .select()
     .from(videos)
@@ -1038,16 +1073,13 @@ export async function searchPublicTranscriptsFts(
     return [];
   }
 
-  await getDb();
-  const sqlite = getSqliteClient();
-  if (!sqlite) {
-    return [];
-  }
+  const { raw } = await resolveDbHandle();
 
   const limit = Math.min(50, Math.max(1, options.limit ?? 20));
   const offset = Math.max(0, options.offset ?? 0);
 
-  const stmt = sqlite.prepare(`
+  return raw.all<PublicTranscriptSearchHit>(
+    `
     SELECT
       v.publicId AS videoPublicId,
       v.title AS title,
@@ -1065,18 +1097,18 @@ export async function searchPublicTranscriptsFts(
       AND v.status = 'ready'
     ORDER BY bm25(video_transcript_fts) ASC, v.createdAt DESC
     LIMIT ? OFFSET ?
-  `);
-
-  return stmt.all(ftsQuery, limit, offset) as PublicTranscriptSearchHit[];
+  `,
+    [ftsQuery, limit, offset]
+  );
 }
 
-function findTopSegmentMatchForVideo(
-  sqlite: NonNullable<ReturnType<typeof getSqliteClient>>,
+async function findTopSegmentMatchForVideo(
+  raw: RawDbClient,
   videoId: number,
   andQuery: string,
   orQuery: string | null
-): { startMs: number; snippet: string } | null {
-  const stmt = sqlite.prepare(`
+): Promise<{ startMs: number; snippet: string } | null> {
+  const sqlQuery = `
     SELECT
       startMs AS startMs,
       snippet(video_transcript_segment_fts, 3, '[', ']', '...', 18) AS snippet
@@ -1085,13 +1117,13 @@ function findTopSegmentMatchForVideo(
       AND video_transcript_segment_fts MATCH ?
     ORDER BY bm25(video_transcript_segment_fts) ASC, startMs ASC
     LIMIT 1
-  `);
+  `;
 
-  const exactHit = stmt.get(videoId, andQuery) as { startMs: number; snippet: string } | undefined;
+  const exactHit = await raw.get<{ startMs: number; snippet: string }>(sqlQuery, [videoId, andQuery]);
   if (exactHit) return exactHit;
 
   if (orQuery && orQuery !== andQuery) {
-    const broadHit = stmt.get(videoId, orQuery) as { startMs: number; snippet: string } | undefined;
+    const broadHit = await raw.get<{ startMs: number; snippet: string }>(sqlQuery, [videoId, orQuery]);
     if (broadHit) return broadHit;
   }
 
@@ -1116,16 +1148,15 @@ export async function searchPublicTranscriptsPaginated(
   }
   const orQuery = buildSafeFts5OrQuery(rawQuery);
 
-  await getDb();
-  const sqlite = getSqliteClient();
-  if (!sqlite) {
-    return { items: [], hasMore: false, nextOffset: null };
-  }
+  const { raw } = await resolveDbHandle();
 
   const limit = Math.min(30, Math.max(1, options.limit ?? 15));
   const offset = Math.max(0, options.offset ?? 0);
 
-  const stmt = sqlite.prepare(`
+  const rows = await raw.all<
+    PublicTranscriptSearchHit & { videoInternalId: number; hasTimestamps: number }
+  >(
+    `
     SELECT
       v.id AS videoInternalId,
       v.publicId AS videoPublicId,
@@ -1145,31 +1176,31 @@ export async function searchPublicTranscriptsPaginated(
       AND v.status = 'ready'
     ORDER BY bm25(video_transcript_fts) ASC, v.createdAt DESC
     LIMIT ? OFFSET ?
-  `);
-
-  const rows = stmt.all(andQuery, limit + 1, offset) as Array<
-    PublicTranscriptSearchHit & { videoInternalId: number; hasTimestamps: number }
-  >;
+  `,
+    [andQuery, limit + 1, offset]
+  );
 
   const hasMore = rows.length > limit;
   const pageRows = hasMore ? rows.slice(0, limit) : rows;
 
-  const items: PaginatedTranscriptSearchHit[] = pageRows.map((row) => {
-    const segHit = row.hasTimestamps
-      ? findTopSegmentMatchForVideo(sqlite, row.videoInternalId, andQuery, orQuery)
-      : null;
-    return {
-      videoPublicId: row.videoPublicId,
-      title: row.title,
-      channelHandle: row.channelHandle,
-      channelName: row.channelName,
-      language: row.language,
-      transcriptVersion: row.transcriptVersion,
-      snippet: row.snippet,
-      matchedStartSeconds: segHit ? Math.max(0, Math.floor(segHit.startMs / 1000)) : null,
-      matchedCueText: segHit ? segHit.snippet : null,
-    };
-  });
+  const items: PaginatedTranscriptSearchHit[] = await Promise.all(
+    pageRows.map(async (row) => {
+      const segHit = row.hasTimestamps
+        ? await findTopSegmentMatchForVideo(raw, row.videoInternalId, andQuery, orQuery)
+        : null;
+      return {
+        videoPublicId: row.videoPublicId,
+        title: row.title,
+        channelHandle: row.channelHandle,
+        channelName: row.channelName,
+        language: row.language,
+        transcriptVersion: row.transcriptVersion,
+        snippet: row.snippet,
+        matchedStartSeconds: segHit ? Math.max(0, Math.floor(segHit.startMs / 1000)) : null,
+        matchedCueText: segHit ? segHit.snippet : null,
+      };
+    })
+  );
 
   return {
     items,
@@ -1196,16 +1227,15 @@ export async function searchOwnerTranscriptsFts(
   }
   const orQuery = buildSafeFts5OrQuery(rawQuery);
 
-  await getDb();
-  const sqlite = getSqliteClient();
-  if (!sqlite) {
-    return { items: [], hasMore: false, nextOffset: null };
-  }
+  const { raw } = await resolveDbHandle();
 
   const limit = Math.min(30, Math.max(1, options.limit ?? 15));
   const offset = Math.max(0, options.offset ?? 0);
 
-  const stmt = sqlite.prepare(`
+  const rows = await raw.all<
+    CreatorTranscriptSearchHit & { videoInternalId: number; hasTimestamps: number }
+  >(
+    `
     SELECT
       v.id AS videoInternalId,
       v.publicId AS videoPublicId,
@@ -1227,33 +1257,33 @@ export async function searchOwnerTranscriptsFts(
       AND v.status != 'blocked'
     ORDER BY bm25(video_transcript_fts) ASC, v.createdAt DESC
     LIMIT ? OFFSET ?
-  `);
-
-  const rows = stmt.all(andQuery, actor.id, limit + 1, offset) as Array<
-    CreatorTranscriptSearchHit & { videoInternalId: number; hasTimestamps: number }
-  >;
+  `,
+    [andQuery, actor.id, limit + 1, offset]
+  );
 
   const hasMore = rows.length > limit;
   const pageRows = hasMore ? rows.slice(0, limit) : rows;
 
-  const items: CreatorTranscriptSearchHit[] = pageRows.map((row) => {
-    const segHit = row.hasTimestamps
-      ? findTopSegmentMatchForVideo(sqlite, row.videoInternalId, andQuery, orQuery)
-      : null;
-    return {
-      videoPublicId: row.videoPublicId,
-      title: row.title,
-      visibility: row.visibility,
-      status: row.status,
-      channelHandle: row.channelHandle,
-      channelName: row.channelName,
-      language: row.language,
-      transcriptVersion: row.transcriptVersion,
-      snippet: row.snippet,
-      matchedStartSeconds: segHit ? Math.max(0, Math.floor(segHit.startMs / 1000)) : null,
-      matchedCueText: segHit ? segHit.snippet : null,
-    };
-  });
+  const items: CreatorTranscriptSearchHit[] = await Promise.all(
+    pageRows.map(async (row) => {
+      const segHit = row.hasTimestamps
+        ? await findTopSegmentMatchForVideo(raw, row.videoInternalId, andQuery, orQuery)
+        : null;
+      return {
+        videoPublicId: row.videoPublicId,
+        title: row.title,
+        visibility: row.visibility,
+        status: row.status,
+        channelHandle: row.channelHandle,
+        channelName: row.channelName,
+        language: row.language,
+        transcriptVersion: row.transcriptVersion,
+        snippet: row.snippet,
+        matchedStartSeconds: segHit ? Math.max(0, Math.floor(segHit.startMs / 1000)) : null,
+        matchedCueText: segHit ? segHit.snippet : null,
+      };
+    })
+  );
 
   return {
     items,
@@ -1276,7 +1306,7 @@ export async function searchSingleVideoTranscriptCues(
   hasMore: boolean;
   nextOffset: number | null;
 }> {
-  const db = await getDb();
+  const { drizzle: db, raw } = await resolveDbHandle();
   const [video] = await db
     .select()
     .from(videos)
@@ -1317,13 +1347,8 @@ export async function searchSingleVideoTranscriptCues(
   const offset = Math.max(0, options.offset ?? 0);
 
   if (transcript.hasTimestamps) {
-    const sqlite = getSqliteClient();
-    if (!sqlite) {
-      return { hasTimestamps: true, items: [], hasMore: false, nextOffset: null };
-    }
-
     const andQuery = tokens.map((t) => `"${t}"`).join(" ");
-    const stmt = sqlite.prepare(`
+    const cueSql = `
       SELECT
         s.cueIndex AS cueIndex,
         s.startMs AS startMs,
@@ -1335,25 +1360,38 @@ export async function searchSingleVideoTranscriptCues(
         AND video_transcript_segment_fts MATCH ?
       ORDER BY bm25(video_transcript_segment_fts) ASC, s.cueIndex ASC
       LIMIT ? OFFSET ?
-    `);
+    `;
 
-    let rows = stmt.all(accessible.id, andQuery, limit + 1, offset) as InVideoTranscriptSearchHit[];
+    let rows = await raw.all<InVideoTranscriptSearchHit>(cueSql, [
+      accessible.id,
+      andQuery,
+      limit + 1,
+      offset,
+    ]);
     if (rows.length === 0 && tokens.length > 1) {
       let useOrFallback = offset === 0;
       if (!useOrFallback) {
-        const andExistsStmt = sqlite.prepare(`
+        const andExists = await raw.get<{ found: number }>(
+          `
           SELECT 1 AS found
           FROM video_transcript_segment_fts
           WHERE video_transcript_segment_fts.videoId = ?
             AND video_transcript_segment_fts MATCH ?
           LIMIT 1
-        `);
-        useOrFallback = !andExistsStmt.get(accessible.id, andQuery);
+        `,
+          [accessible.id, andQuery]
+        );
+        useOrFallback = !andExists;
       }
 
       if (useOrFallback) {
         const orQuery = tokens.map((t) => `"${t}"`).join(" OR ");
-        rows = stmt.all(accessible.id, orQuery, limit + 1, offset) as InVideoTranscriptSearchHit[];
+        rows = await raw.all<InVideoTranscriptSearchHit>(cueSql, [
+          accessible.id,
+          orQuery,
+          limit + 1,
+          offset,
+        ]);
       }
     }
 
@@ -1403,7 +1441,7 @@ export async function getVideoIntelligenceForApi(
   videoPublicId: string,
   viewer: User | null
 ): Promise<VideoIntelligenceApiResponse> {
-  const db = await getDb();
+  const { drizzle: db } = await resolveDbHandle();
   const [video] = await db
     .select()
     .from(videos)
@@ -1523,10 +1561,10 @@ export async function enqueueBatchAiArtifactJobs(
     videoPublicId: string;
     preferredProvider?: AIProviderId;
     forceRegenerate?: boolean;
-    onAnyQueued?: () => void;
+    onAnyQueued?: (queuedJobs: SafeOwnerJobView[]) => void;
   }
 ): Promise<BatchEnqueueResult> {
-  const db = await getDb();
+  const { drizzle: db } = await resolveDbHandle();
   const [video] = await db
     .select()
     .from(videos)
@@ -1635,7 +1673,7 @@ export async function enqueueBatchAiArtifactJobs(
     }
   } finally {
     if (queued.length > 0) {
-      input.onAnyQueued?.();
+      input.onAnyQueued?.(queued);
     }
   }
 

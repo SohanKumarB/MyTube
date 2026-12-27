@@ -10,14 +10,17 @@ import {
   type User,
 } from "../drizzle/schema";
 import { normalizeHandle } from "./_core/localAuth";
+import { resolveDbHandle, type AppDrizzleDb } from "./dbAdapter";
 import {
   escapeSqlLikePattern,
-  getDb,
   videoWithChannelSelection,
-  type AppDatabase,
   type VideoWithChannel,
-} from "./db";
+} from "./dbCore";
 import { assertAccessibleVideo, SocialError } from "./socialDb";
+
+async function getDb() {
+  return (await resolveDbHandle()).drizzle;
+}
 
 type Playlist = typeof playlists.$inferSelect;
 
@@ -95,23 +98,24 @@ function formatPlaylistSummary(
   };
 }
 
-function ensureWatchLaterPlaylistSync(
-  txOrDb: Pick<AppDatabase, "select" | "insert">,
+async function ensureWatchLaterPlaylist(
+  db: Pick<AppDrizzleDb, "select" | "insert">,
   userId: number
-): Playlist {
-  const existing = txOrDb
-    .select()
-    .from(playlists)
-    .where(and(eq(playlists.userId, userId), eq(playlists.isSystemWatchLater, true)))
-    .limit(1)
-    .all()[0];
+): Promise<Playlist> {
+  const existing = (
+    await db
+      .select()
+      .from(playlists)
+      .where(and(eq(playlists.userId, userId), eq(playlists.isSystemWatchLater, true)))
+      .limit(1)
+  )[0];
 
   if (existing) {
     return existing;
   }
 
   const now = new Date();
-  txOrDb
+  await db
     .insert(playlists)
     .values({
       publicId: `wl_${nanoid(10)}`,
@@ -123,15 +127,15 @@ function ensureWatchLaterPlaylistSync(
       createdAt: now,
       updatedAt: now,
     })
-    .onConflictDoNothing()
-    .run();
+    .onConflictDoNothing();
 
-  const created = txOrDb
-    .select()
-    .from(playlists)
-    .where(and(eq(playlists.userId, userId), eq(playlists.isSystemWatchLater, true)))
-    .limit(1)
-    .all()[0];
+  const created = (
+    await db
+      .select()
+      .from(playlists)
+      .where(and(eq(playlists.userId, userId), eq(playlists.isSystemWatchLater, true)))
+      .limit(1)
+  )[0];
 
   if (!created) {
     throw new SocialError("BAD_REQUEST", "Could not initialize Watch Later queue.");
@@ -153,24 +157,27 @@ async function getPlaylistItemStatsMap(
       ? ownerAccessibleVideoFilter(viewerUserId)
       : publicPlaylistVideoFilter();
 
-  const rows = await db
-    .select({
-      playlistId: playlistItems.playlistId,
-      thumbnailUrl: videos.thumbnailUrl,
-      position: playlistItems.position,
-      itemId: playlistItems.id,
-    })
-    .from(playlistItems)
-    .innerJoin(videos, eq(playlistItems.videoId, videos.id))
-    .where(and(inArray(playlistItems.playlistId, playlistIds), visibilityFilter))
-    .orderBy(asc(playlistItems.position), asc(playlistItems.id));
+  for (let i = 0; i < playlistIds.length; i += 80) {
+    const idChunk = playlistIds.slice(i, i + 80);
+    const rows = await db
+      .select({
+        playlistId: playlistItems.playlistId,
+        thumbnailUrl: videos.thumbnailUrl,
+        position: playlistItems.position,
+        itemId: playlistItems.id,
+      })
+      .from(playlistItems)
+      .innerJoin(videos, eq(playlistItems.videoId, videos.id))
+      .where(and(inArray(playlistItems.playlistId, idChunk), visibilityFilter))
+      .orderBy(asc(playlistItems.position), asc(playlistItems.id));
 
-  for (const row of rows) {
-    const prev = stats.get(row.playlistId) ?? { videoCount: 0, thumbnailUrl: null };
-    stats.set(row.playlistId, {
-      videoCount: prev.videoCount + 1,
-      thumbnailUrl: prev.thumbnailUrl ?? row.thumbnailUrl ?? null,
-    });
+    for (const row of rows) {
+      const prev = stats.get(row.playlistId) ?? { videoCount: 0, thumbnailUrl: null };
+      stats.set(row.playlistId, {
+        videoCount: prev.videoCount + 1,
+        thumbnailUrl: prev.thumbnailUrl ?? row.thumbnailUrl ?? null,
+      });
+    }
   }
 
   return stats;
@@ -519,69 +526,81 @@ export async function addVideoToPlaylist(
   user: User
 ): Promise<{ added: boolean; alreadyPresent: boolean; playlistPublicId: string; videoPublicId: string }> {
   const { video } = await assertAccessibleVideo(videoPublicId, user);
-  const db = await getDb();
+  const { drizzle: db } = await resolveDbHandle();
   const now = new Date();
 
-  return db.transaction((tx) => {
-    const playlist = tx
+  const playlist = (
+    await db
       .select()
       .from(playlists)
       .where(eq(playlists.publicId, playlistPublicId))
       .limit(1)
-      .all()[0];
+  )[0];
 
-    if (!playlist || playlist.isSystemWatchLater) {
-      throw new SocialError("NOT_FOUND", "Playlist not found.");
-    }
-    if (playlist.userId !== user.id) {
-      throw new SocialError("FORBIDDEN", "Only the playlist owner can add videos.");
-    }
+  if (!playlist || playlist.isSystemWatchLater) {
+    throw new SocialError("NOT_FOUND", "Playlist not found.");
+  }
+  if (playlist.userId !== user.id) {
+    throw new SocialError("FORBIDDEN", "Only the playlist owner can add videos.");
+  }
 
-    const existingItem = tx
+  const existingItem = (
+    await db
       .select({ id: playlistItems.id })
       .from(playlistItems)
       .where(and(eq(playlistItems.playlistId, playlist.id), eq(playlistItems.videoId, video.id)))
       .limit(1)
-      .all()[0];
+  )[0];
 
-    if (existingItem) {
-      return {
-        added: false,
-        alreadyPresent: true,
-        playlistPublicId: playlist.publicId,
-        videoPublicId: video.publicId,
-      };
-    }
-
-    const maxPosRow = tx
-      .select({ maxPos: sql<number>`COALESCE(MAX(${playlistItems.position}), -1)`.mapWith(Number) })
-      .from(playlistItems)
-      .where(eq(playlistItems.playlistId, playlist.id))
-      .all()[0];
-
-    const nextPosition = (maxPosRow?.maxPos ?? -1) + 1;
-
-    tx.insert(playlistItems)
-      .values({
-        playlistId: playlist.id,
-        videoId: video.id,
-        position: nextPosition,
-        addedAt: now,
-      })
-      .run();
-
-    tx.update(playlists)
-      .set({ updatedAt: now })
-      .where(eq(playlists.id, playlist.id))
-      .run();
-
+  if (existingItem) {
     return {
-      added: true,
-      alreadyPresent: false,
+      added: false,
+      alreadyPresent: true,
       playlistPublicId: playlist.publicId,
       videoPublicId: video.publicId,
     };
-  });
+  }
+
+  const maxPosRow = (
+    await db
+      .select({ maxPos: sql<number>`COALESCE(MAX(${playlistItems.position}), -1)`.mapWith(Number) })
+      .from(playlistItems)
+      .where(eq(playlistItems.playlistId, playlist.id))
+  )[0];
+
+  const nextPosition = (maxPosRow?.maxPos ?? -1) + 1;
+
+  const inserted = await db
+    .insert(playlistItems)
+    .values({
+      playlistId: playlist.id,
+      videoId: video.id,
+      position: nextPosition,
+      addedAt: now,
+    })
+    .onConflictDoNothing()
+    .returning({ id: playlistItems.id });
+
+  if (inserted.length === 0) {
+    return {
+      added: false,
+      alreadyPresent: true,
+      playlistPublicId: playlist.publicId,
+      videoPublicId: video.publicId,
+    };
+  }
+
+  await db
+    .update(playlists)
+    .set({ updatedAt: now })
+    .where(eq(playlists.id, playlist.id));
+
+  return {
+    added: true,
+    alreadyPresent: false,
+    playlistPublicId: playlist.publicId,
+    videoPublicId: video.publicId,
+  };
 }
 
 export async function removeVideoFromPlaylist(
@@ -589,67 +608,66 @@ export async function removeVideoFromPlaylist(
   videoPublicId: string,
   user: User
 ): Promise<{ removed: boolean; playlistPublicId: string; videoPublicId: string }> {
-  const db = await getDb();
+  const { drizzle: db, raw } = await resolveDbHandle();
   const now = new Date();
 
-  return db.transaction((tx) => {
-    const playlist = tx
+  const playlist = (
+    await db
       .select()
       .from(playlists)
       .where(eq(playlists.publicId, playlistPublicId))
       .limit(1)
-      .all()[0];
+  )[0];
 
-    if (!playlist || playlist.isSystemWatchLater) {
-      throw new SocialError("NOT_FOUND", "Playlist not found.");
-    }
-    if (playlist.userId !== user.id) {
-      throw new SocialError("FORBIDDEN", "Only the playlist owner can remove videos.");
-    }
+  if (!playlist || playlist.isSystemWatchLater) {
+    throw new SocialError("NOT_FOUND", "Playlist not found.");
+  }
+  if (playlist.userId !== user.id) {
+    throw new SocialError("FORBIDDEN", "Only the playlist owner can remove videos.");
+  }
 
-    const video = tx
+  const video = (
+    await db
       .select({ id: videos.id, publicId: videos.publicId })
       .from(videos)
       .where(eq(videos.publicId, videoPublicId))
       .limit(1)
-      .all()[0];
+  )[0];
 
-    if (!video) {
-      return { removed: false, playlistPublicId: playlist.publicId, videoPublicId };
-    }
+  if (!video) {
+    return { removed: false, playlistPublicId: playlist.publicId, videoPublicId };
+  }
 
-    const result = tx
-      .delete(playlistItems)
-      .where(and(eq(playlistItems.playlistId, playlist.id), eq(playlistItems.videoId, video.id)))
-      .run();
+  const deletedRows = await db
+    .delete(playlistItems)
+    .where(and(eq(playlistItems.playlistId, playlist.id), eq(playlistItems.videoId, video.id)))
+    .returning({ id: playlistItems.id });
 
-    if (result.changes > 0) {
-      const remaining = tx
-        .select({ id: playlistItems.id })
-        .from(playlistItems)
-        .where(eq(playlistItems.playlistId, playlist.id))
-        .orderBy(asc(playlistItems.position), asc(playlistItems.id))
-        .all();
+  const removed = deletedRows.length > 0;
 
-      for (let i = 0; i < remaining.length; i += 1) {
-        tx.update(playlistItems)
-          .set({ position: i })
-          .where(eq(playlistItems.id, remaining[i]!.id))
-          .run();
-      }
+  if (removed) {
+    const remaining = await db
+      .select({ id: playlistItems.id })
+      .from(playlistItems)
+      .where(eq(playlistItems.playlistId, playlist.id))
+      .orderBy(asc(playlistItems.position), asc(playlistItems.id));
 
-      tx.update(playlists)
-        .set({ updatedAt: now })
-        .where(eq(playlists.id, playlist.id))
-        .run();
-    }
+    const batchStmts = remaining.map((row, idx) => ({
+      sql: `UPDATE playlist_items SET position = ? WHERE id = ?`,
+      params: [idx, row.id],
+    }));
+    batchStmts.push({
+      sql: `UPDATE playlists SET updatedAt = ? WHERE id = ?`,
+      params: [now.getTime(), playlist.id],
+    });
+    await raw.batch(batchStmts);
+  }
 
-    return {
-      removed: result.changes > 0,
-      playlistPublicId: playlist.publicId,
-      videoPublicId: video.publicId,
-    };
-  });
+  return {
+    removed,
+    playlistPublicId: playlist.publicId,
+    videoPublicId: video.publicId,
+  };
 }
 
 export async function reorderPlaylistItems(
@@ -662,71 +680,67 @@ export async function reorderPlaylistItems(
     throw new SocialError("BAD_REQUEST", "Duplicate video entries in reorder request.");
   }
 
-  const db = await getDb();
+  const { drizzle: db, raw } = await resolveDbHandle();
   const now = new Date();
 
-  return db.transaction((tx) => {
-    const playlist = tx
+  const playlist = (
+    await db
       .select()
       .from(playlists)
       .where(eq(playlists.publicId, playlistPublicId))
       .limit(1)
-      .all()[0];
+  )[0];
 
-    if (!playlist || playlist.isSystemWatchLater) {
-      throw new SocialError("NOT_FOUND", "Playlist not found.");
-    }
-    if (playlist.userId !== user.id) {
-      throw new SocialError("FORBIDDEN", "Only the playlist owner can reorder this playlist.");
-    }
+  if (!playlist || playlist.isSystemWatchLater) {
+    throw new SocialError("NOT_FOUND", "Playlist not found.");
+  }
+  if (playlist.userId !== user.id) {
+    throw new SocialError("FORBIDDEN", "Only the playlist owner can reorder this playlist.");
+  }
 
-    const currentRows = tx
-      .select({
-        itemId: playlistItems.id,
-        videoPublicId: videos.publicId,
-      })
-      .from(playlistItems)
-      .innerJoin(videos, eq(playlistItems.videoId, videos.id))
-      .where(eq(playlistItems.playlistId, playlist.id))
-      .orderBy(asc(playlistItems.position), asc(playlistItems.id))
-      .all();
+  const currentRows = await db
+    .select({
+      itemId: playlistItems.id,
+      videoPublicId: videos.publicId,
+    })
+    .from(playlistItems)
+    .innerJoin(videos, eq(playlistItems.videoId, videos.id))
+    .where(eq(playlistItems.playlistId, playlist.id))
+    .orderBy(asc(playlistItems.position), asc(playlistItems.id));
 
-    if (currentRows.length !== orderedVideoPublicIds.length) {
+  if (currentRows.length !== orderedVideoPublicIds.length) {
+    throw new SocialError(
+      "BAD_REQUEST",
+      "Playlist items changed while reordering; please refresh and try again."
+    );
+  }
+
+  const byVideoPublicId = new Map<string, number>();
+  for (const row of currentRows) {
+    byVideoPublicId.set(row.videoPublicId, row.itemId);
+  }
+
+  for (const vId of orderedVideoPublicIds) {
+    if (!byVideoPublicId.has(vId)) {
       throw new SocialError(
         "BAD_REQUEST",
-        "Playlist items changed while reordering; please refresh and try again."
+        "Reorder payload does not match current playlist items."
       );
     }
+  }
 
-    const byVideoPublicId = new Map<string, number>();
-    for (const row of currentRows) {
-      byVideoPublicId.set(row.videoPublicId, row.itemId);
-    }
-
-    for (const vId of orderedVideoPublicIds) {
-      if (!byVideoPublicId.has(vId)) {
-        throw new SocialError(
-          "BAD_REQUEST",
-          "Reorder payload does not match current playlist items."
-        );
-      }
-    }
-
-    for (let position = 0; position < orderedVideoPublicIds.length; position += 1) {
-      const itemId = byVideoPublicId.get(orderedVideoPublicIds[position]!)!;
-      tx.update(playlistItems)
-        .set({ position })
-        .where(and(eq(playlistItems.id, itemId), eq(playlistItems.playlistId, playlist.id)))
-        .run();
-    }
-
-    tx.update(playlists)
-      .set({ updatedAt: now })
-      .where(eq(playlists.id, playlist.id))
-      .run();
-
-    return { reordered: true as const, count: orderedVideoPublicIds.length };
+  const batchStmts = orderedVideoPublicIds.map((vId, position) => ({
+    sql: `UPDATE playlist_items SET position = ? WHERE id = ? AND playlistId = ?`,
+    params: [position, byVideoPublicId.get(vId)!, playlist.id],
+  }));
+  batchStmts.push({
+    sql: `UPDATE playlists SET updatedAt = ? WHERE id = ?`,
+    params: [now.getTime(), playlist.id],
   });
+
+  await raw.batch(batchStmts);
+
+  return { reordered: true as const, count: orderedVideoPublicIds.length };
 }
 
 // ============================================================================
@@ -760,42 +774,48 @@ export async function saveToWatchLater(
   const db = await getDb();
   const now = new Date();
 
-  return db.transaction((tx) => {
-    const wl = ensureWatchLaterPlaylistSync(tx, user.id);
+  const wl = await ensureWatchLaterPlaylist(db, user.id);
 
-    const existing = tx
+  const existing = (
+    await db
       .select({ id: playlistItems.id })
       .from(playlistItems)
       .where(and(eq(playlistItems.playlistId, wl.id), eq(playlistItems.videoId, video.id)))
       .limit(1)
-      .all()[0];
+  )[0];
 
-    if (existing) {
-      return { saved: true as const, alreadyPresent: true, videoPublicId: video.publicId };
-    }
+  if (existing) {
+    return { saved: true as const, alreadyPresent: true, videoPublicId: video.publicId };
+  }
 
-    const maxPosRow = tx
+  const maxPosRow = (
+    await db
       .select({ maxPos: sql<number>`COALESCE(MAX(${playlistItems.position}), -1)`.mapWith(Number) })
       .from(playlistItems)
       .where(eq(playlistItems.playlistId, wl.id))
-      .all()[0];
+  )[0];
 
-    tx.insert(playlistItems)
-      .values({
-        playlistId: wl.id,
-        videoId: video.id,
-        position: (maxPosRow?.maxPos ?? -1) + 1,
-        addedAt: now,
-      })
-      .run();
+  const inserted = await db
+    .insert(playlistItems)
+    .values({
+      playlistId: wl.id,
+      videoId: video.id,
+      position: (maxPosRow?.maxPos ?? -1) + 1,
+      addedAt: now,
+    })
+    .onConflictDoNothing()
+    .returning({ id: playlistItems.id });
 
-    tx.update(playlists)
-      .set({ updatedAt: now })
-      .where(eq(playlists.id, wl.id))
-      .run();
+  if (inserted.length === 0) {
+    return { saved: true as const, alreadyPresent: true, videoPublicId: video.publicId };
+  }
 
-    return { saved: true as const, alreadyPresent: false, videoPublicId: video.publicId };
-  });
+  await db
+    .update(playlists)
+    .set({ updatedAt: now })
+    .where(eq(playlists.id, wl.id));
+
+  return { saved: true as const, alreadyPresent: false, videoPublicId: video.publicId };
 }
 
 export async function removeFromWatchLater(
@@ -805,43 +825,41 @@ export async function removeFromWatchLater(
   const db = await getDb();
   const now = new Date();
 
-  return db.transaction((tx) => {
-    const wl = tx
+  const wl = (
+    await db
       .select({ id: playlists.id })
       .from(playlists)
       .where(and(eq(playlists.userId, userId), eq(playlists.isSystemWatchLater, true)))
       .limit(1)
-      .all()[0];
+  )[0];
 
-    if (!wl) {
-      return { saved: false as const, removed: false, videoPublicId };
-    }
+  if (!wl) {
+    return { saved: false as const, removed: false, videoPublicId };
+  }
 
-    const video = tx
+  const video = (
+    await db
       .select({ id: videos.id, publicId: videos.publicId })
       .from(videos)
       .where(eq(videos.publicId, videoPublicId))
       .limit(1)
-      .all()[0];
+  )[0];
 
-    if (!video) {
-      return { saved: false as const, removed: false, videoPublicId };
-    }
+  if (!video) {
+    return { saved: false as const, removed: false, videoPublicId };
+  }
 
-    const res = tx
-      .delete(playlistItems)
-      .where(and(eq(playlistItems.playlistId, wl.id), eq(playlistItems.videoId, video.id)))
-      .run();
+  const deletedRows = await db
+    .delete(playlistItems)
+    .where(and(eq(playlistItems.playlistId, wl.id), eq(playlistItems.videoId, video.id)))
+    .returning({ id: playlistItems.id });
 
-    if (res.changes > 0) {
-      tx.update(playlists)
-        .set({ updatedAt: now })
-        .where(eq(playlists.id, wl.id))
-        .run();
-    }
+  const removed = deletedRows.length > 0;
+  if (removed) {
+    await db.update(playlists).set({ updatedAt: now }).where(eq(playlists.id, wl.id));
+  }
 
-    return { saved: false as const, removed: res.changes > 0, videoPublicId: video.publicId };
-  });
+  return { saved: false as const, removed, videoPublicId: video.publicId };
 }
 
 export async function listWatchLater(
@@ -1033,16 +1051,19 @@ export async function removeWatchHistoryEntry(
     return { removed: false, videoPublicId };
   }
 
-  const result = db
+  const deleted = await db
     .delete(watchHistory)
     .where(and(eq(watchHistory.userId, userId), eq(watchHistory.videoId, video.id)))
-    .run();
+    .returning({ id: watchHistory.id });
 
-  return { removed: result.changes > 0, videoPublicId: video.publicId };
+  return { removed: deleted.length > 0, videoPublicId: video.publicId };
 }
 
 export async function clearWatchHistory(userId: number): Promise<{ deletedCount: number }> {
   const db = await getDb();
-  const result = db.delete(watchHistory).where(eq(watchHistory.userId, userId)).run();
-  return { deletedCount: result.changes };
+  const deleted = await db
+    .delete(watchHistory)
+    .where(eq(watchHistory.userId, userId))
+    .returning({ id: watchHistory.id });
+  return { deletedCount: deleted.length };
 }

@@ -13,8 +13,13 @@ import {
   type ReportCategory,
   type ReportStatus,
 } from "../drizzle/schema";
-import { escapeSqlLikePattern, getDb } from "./db";
+import { resolveDbHandle, type AppDrizzleDb } from "./dbAdapter";
+import { escapeSqlLikePattern } from "./dbCore";
 import type { AdminReportListItem } from "./reportDb";
+
+async function getDb() {
+  return (await resolveDbHandle()).drizzle;
+}
 
 export const MIN_MODERATION_REASON_LENGTH = 3;
 export const MAX_MODERATION_REASON_LENGTH = 1000;
@@ -459,24 +464,25 @@ export async function getVideoModerationTarget(
   };
 }
 
-function resolveLinkedReportInTx(
-  tx: Parameters<Parameters<Awaited<ReturnType<typeof getDb>>["transaction"]>[0]>[0],
+async function resolveLinkedReport(
+  db: AppDrizzleDb,
   linkedReportPublicId: string | null | undefined,
   expectedVideoPublicId: string
-): { reportId: number; reportPublicId: string } | null {
+): Promise<{ reportId: number; reportPublicId: string } | null> {
   const trimmed = (linkedReportPublicId ?? "").trim();
   if (!trimmed) return null;
 
-  const rep = tx
-    .select({
-      id: videoReports.id,
-      publicId: videoReports.publicId,
-      videoPublicId: videoReports.videoPublicId,
-    })
-    .from(videoReports)
-    .where(eq(videoReports.publicId, trimmed))
-    .limit(1)
-    .all()[0];
+  const rep = (
+    await db
+      .select({
+        id: videoReports.id,
+        publicId: videoReports.publicId,
+        videoPublicId: videoReports.videoPublicId,
+      })
+      .from(videoReports)
+      .where(eq(videoReports.publicId, trimmed))
+      .limit(1)
+  )[0];
 
   if (!rep) {
     throw new AdminError("NOT_FOUND", "Linked report was not found.");
@@ -498,65 +504,64 @@ export async function blockVideo(
   updatedAt: Date;
 }> {
   const reason = normalizeModerationReason(input.reason);
-  const db = await getDb();
-  const now = new Date();
+  const { drizzle: db, raw } = await resolveDbHandle();
 
-  return db.transaction((tx) => {
-    const existing = tx
-      .select()
-      .from(videos)
-      .where(eq(videos.publicId, videoPublicId))
-      .limit(1)
-      .all()[0];
+  const existing = (
+    await db.select().from(videos).where(eq(videos.publicId, videoPublicId)).limit(1)
+  )[0];
 
-    if (!existing) {
-      throw new AdminError("NOT_FOUND", "Video not found.");
-    }
+  if (!existing) {
+    throw new AdminError("NOT_FOUND", "Video not found.");
+  }
 
-    if (existing.status !== "ready") {
-      throw new AdminError(
-        "CONFLICT",
-        existing.status === "blocked"
-          ? "Video is already blocked."
-          : "Only videos with status 'ready' can be blocked."
-      );
-    }
+  if (existing.status !== "ready") {
+    throw new AdminError(
+      "CONFLICT",
+      existing.status === "blocked"
+        ? "Video is already blocked."
+        : "Only videos with status 'ready' can be blocked."
+    );
+  }
 
-    const linked = resolveLinkedReportInTx(tx, input.linkedReportPublicId, existing.publicId);
+  const linked = await resolveLinkedReport(db, input.linkedReportPublicId, existing.publicId);
+  const prevUpdatedAtMs = existing.updatedAt.getTime();
+  const nextUpdatedAtMs = Math.max(Date.now(), prevUpdatedAtMs + 1);
+  const now = new Date(nextUpdatedAtMs);
 
-    const updateRes = tx
-      .update(videos)
-      .set({ status: "blocked", updatedAt: now })
-      .where(and(eq(videos.id, existing.id), eq(videos.status, "ready")))
-      .run();
+  const [updateRes] = await raw.batch([
+    {
+      sql: `UPDATE videos SET status = 'blocked', updatedAt = ? WHERE id = ? AND status = 'ready' AND updatedAt = ?`,
+      params: [nextUpdatedAtMs, existing.id, prevUpdatedAtMs],
+    },
+    {
+      sql: `INSERT INTO moderation_audit_logs (targetType, reportId, reportPublicId, videoId, videoPublicId, actorUserId, action, fromStatus, toStatus, note, createdAt)
+            SELECT 'video', ?, ?, ?, ?, ?, 'video_blocked', 'ready', 'blocked', ?, ?
+            WHERE EXISTS (SELECT 1 FROM videos WHERE id = ? AND status = 'blocked' AND updatedAt = ?)
+              AND changes() = 1`,
+      params: [
+        linked?.reportId ?? null,
+        linked?.reportPublicId ?? null,
+        existing.id,
+        existing.publicId,
+        moderatorId,
+        reason,
+        nextUpdatedAtMs,
+        existing.id,
+        nextUpdatedAtMs,
+      ],
+    },
+  ]);
 
-    if (updateRes.changes !== 1) {
-      throw new AdminError("CONFLICT", "Video status changed concurrently. Refresh and try again.");
-    }
+  if ((updateRes?.changes ?? 0) !== 1) {
+    throw new AdminError("CONFLICT", "Video status changed concurrently. Refresh and try again.");
+  }
 
-    tx.insert(moderationAuditLogs)
-      .values({
-        targetType: "video",
-        reportId: linked?.reportId ?? null,
-        reportPublicId: linked?.reportPublicId ?? null,
-        videoId: existing.id,
-        videoPublicId: existing.publicId,
-        actorUserId: moderatorId,
-        action: "video_blocked",
-        fromStatus: "ready",
-        toStatus: "blocked",
-        note: reason,
-        createdAt: now,
-      })
-      .run();
-
-    return {
-      videoPublicId: existing.publicId,
-      status: "blocked",
-      visibility: existing.visibility,
-      updatedAt: now,
-    };
-  });
+  return {
+    videoPublicId: existing.publicId,
+    status: "blocked",
+    visibility: existing.visibility,
+    updatedAt: now,
+  };
 }
 
 export async function restoreVideo(
@@ -570,65 +575,64 @@ export async function restoreVideo(
   updatedAt: Date;
 }> {
   const reason = normalizeModerationReason(input.reason);
-  const db = await getDb();
-  const now = new Date();
+  const { drizzle: db, raw } = await resolveDbHandle();
 
-  return db.transaction((tx) => {
-    const existing = tx
-      .select()
-      .from(videos)
-      .where(eq(videos.publicId, videoPublicId))
-      .limit(1)
-      .all()[0];
+  const existing = (
+    await db.select().from(videos).where(eq(videos.publicId, videoPublicId)).limit(1)
+  )[0];
 
-    if (!existing) {
-      throw new AdminError("NOT_FOUND", "Video not found.");
-    }
+  if (!existing) {
+    throw new AdminError("NOT_FOUND", "Video not found.");
+  }
 
-    if (existing.status !== "blocked") {
-      throw new AdminError(
-        "CONFLICT",
-        existing.status === "processing"
-          ? "Processing videos cannot be restored."
-          : "Only blocked videos can be restored."
-      );
-    }
+  if (existing.status !== "blocked") {
+    throw new AdminError(
+      "CONFLICT",
+      existing.status === "processing"
+        ? "Processing videos cannot be restored."
+        : "Only blocked videos can be restored."
+    );
+  }
 
-    const linked = resolveLinkedReportInTx(tx, input.linkedReportPublicId, existing.publicId);
+  const linked = await resolveLinkedReport(db, input.linkedReportPublicId, existing.publicId);
+  const prevUpdatedAtMs = existing.updatedAt.getTime();
+  const nextUpdatedAtMs = Math.max(Date.now(), prevUpdatedAtMs + 1);
+  const now = new Date(nextUpdatedAtMs);
 
-    const updateRes = tx
-      .update(videos)
-      .set({ status: "ready", updatedAt: now })
-      .where(and(eq(videos.id, existing.id), eq(videos.status, "blocked")))
-      .run();
+  const [updateRes] = await raw.batch([
+    {
+      sql: `UPDATE videos SET status = 'ready', updatedAt = ? WHERE id = ? AND status = 'blocked' AND updatedAt = ?`,
+      params: [nextUpdatedAtMs, existing.id, prevUpdatedAtMs],
+    },
+    {
+      sql: `INSERT INTO moderation_audit_logs (targetType, reportId, reportPublicId, videoId, videoPublicId, actorUserId, action, fromStatus, toStatus, note, createdAt)
+            SELECT 'video', ?, ?, ?, ?, ?, 'video_restored', 'blocked', 'ready', ?, ?
+            WHERE EXISTS (SELECT 1 FROM videos WHERE id = ? AND status = 'ready' AND updatedAt = ?)
+              AND changes() = 1`,
+      params: [
+        linked?.reportId ?? null,
+        linked?.reportPublicId ?? null,
+        existing.id,
+        existing.publicId,
+        moderatorId,
+        reason,
+        nextUpdatedAtMs,
+        existing.id,
+        nextUpdatedAtMs,
+      ],
+    },
+  ]);
 
-    if (updateRes.changes !== 1) {
-      throw new AdminError("CONFLICT", "Video status changed concurrently. Refresh and try again.");
-    }
+  if ((updateRes?.changes ?? 0) !== 1) {
+    throw new AdminError("CONFLICT", "Video status changed concurrently. Refresh and try again.");
+  }
 
-    tx.insert(moderationAuditLogs)
-      .values({
-        targetType: "video",
-        reportId: linked?.reportId ?? null,
-        reportPublicId: linked?.reportPublicId ?? null,
-        videoId: existing.id,
-        videoPublicId: existing.publicId,
-        actorUserId: moderatorId,
-        action: "video_restored",
-        fromStatus: "blocked",
-        toStatus: "ready",
-        note: reason,
-        createdAt: now,
-      })
-      .run();
-
-    return {
-      videoPublicId: existing.publicId,
-      status: "ready",
-      visibility: existing.visibility,
-      updatedAt: now,
-    };
-  });
+  return {
+    videoPublicId: existing.publicId,
+    status: "ready",
+    visibility: existing.visibility,
+    updatedAt: now,
+  };
 }
 
 export async function setVideoVisibility(
@@ -646,64 +650,66 @@ export async function setVideoVisibility(
   updatedAt: Date;
 }> {
   const reason = normalizeModerationReason(input.reason);
-  const db = await getDb();
-  const now = new Date();
+  const { drizzle: db, raw } = await resolveDbHandle();
 
-  return db.transaction((tx) => {
-    const existing = tx
-      .select()
-      .from(videos)
-      .where(eq(videos.publicId, videoPublicId))
-      .limit(1)
-      .all()[0];
+  const existing = (
+    await db.select().from(videos).where(eq(videos.publicId, videoPublicId)).limit(1)
+  )[0];
 
-    if (!existing) {
-      throw new AdminError("NOT_FOUND", "Video not found.");
-    }
+  if (!existing) {
+    throw new AdminError("NOT_FOUND", "Video not found.");
+  }
 
-    if (existing.visibility === input.visibility) {
-      throw new AdminError(
-        "CONFLICT",
-        `Video visibility is already set to '${input.visibility}'.`
-      );
-    }
+  if (existing.visibility === input.visibility) {
+    throw new AdminError(
+      "CONFLICT",
+      `Video visibility is already set to '${input.visibility}'.`
+    );
+  }
 
-    const linked = resolveLinkedReportInTx(tx, input.linkedReportPublicId, existing.publicId);
+  const linked = await resolveLinkedReport(db, input.linkedReportPublicId, existing.publicId);
+  const prevUpdatedAtMs = existing.updatedAt.getTime();
+  const nextUpdatedAtMs = Math.max(Date.now(), prevUpdatedAtMs + 1);
+  const now = new Date(nextUpdatedAtMs);
 
-    const updateRes = tx
-      .update(videos)
-      .set({ visibility: input.visibility, updatedAt: now })
-      .where(and(eq(videos.id, existing.id), eq(videos.visibility, existing.visibility)))
-      .run();
+  const [updateRes] = await raw.batch([
+    {
+      sql: `UPDATE videos SET visibility = ?, updatedAt = ? WHERE id = ? AND visibility = ? AND updatedAt = ?`,
+      params: [input.visibility, nextUpdatedAtMs, existing.id, existing.visibility, prevUpdatedAtMs],
+    },
+    {
+      sql: `INSERT INTO moderation_audit_logs (targetType, reportId, reportPublicId, videoId, videoPublicId, actorUserId, action, fromStatus, toStatus, note, createdAt)
+            SELECT 'video', ?, ?, ?, ?, ?, 'video_visibility_changed', ?, ?, ?, ?
+            WHERE EXISTS (SELECT 1 FROM videos WHERE id = ? AND visibility = ? AND updatedAt = ?)
+              AND changes() = 1`,
+      params: [
+        linked?.reportId ?? null,
+        linked?.reportPublicId ?? null,
+        existing.id,
+        existing.publicId,
+        moderatorId,
+        existing.visibility,
+        input.visibility,
+        reason,
+        nextUpdatedAtMs,
+        existing.id,
+        input.visibility,
+        nextUpdatedAtMs,
+      ],
+    },
+  ]);
 
-    if (updateRes.changes !== 1) {
-      throw new AdminError(
-        "CONFLICT",
-        "Video visibility changed concurrently. Refresh and try again."
-      );
-    }
+  if ((updateRes?.changes ?? 0) !== 1) {
+    throw new AdminError(
+      "CONFLICT",
+      "Video visibility changed concurrently. Refresh and try again."
+    );
+  }
 
-    tx.insert(moderationAuditLogs)
-      .values({
-        targetType: "video",
-        reportId: linked?.reportId ?? null,
-        reportPublicId: linked?.reportPublicId ?? null,
-        videoId: existing.id,
-        videoPublicId: existing.publicId,
-        actorUserId: moderatorId,
-        action: "video_visibility_changed",
-        fromStatus: existing.visibility,
-        toStatus: input.visibility,
-        note: reason,
-        createdAt: now,
-      })
-      .run();
-
-    return {
-      videoPublicId: existing.publicId,
-      status: existing.status,
-      visibility: input.visibility,
-      updatedAt: now,
-    };
-  });
+  return {
+    videoPublicId: existing.publicId,
+    status: existing.status,
+    visibility: input.visibility,
+    updatedAt: now,
+  };
 }

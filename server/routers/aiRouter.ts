@@ -1,6 +1,6 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
-import { checkRateLimit, getClientKey } from "../_core/rateLimit";
+import { checkRateLimitDistributed, getClientKey } from "../_core/rateLimit";
 import { protectedProcedure, publicProcedure, router } from "../_core/trpc";
 import {
   AiDbError,
@@ -12,7 +12,7 @@ import {
   searchPublicTranscriptsPaginated,
   searchSingleVideoTranscriptCues,
 } from "../aiDb";
-import { triggerAiJobWorkerDrain } from "../aiJobWorker";
+import { dispatchEnqueuedAiJobs } from "../aiQueueDispatcher";
 import { askAiHistorySchema } from "../aiArtifactSchemas";
 import { AskAiProviderError, askVideoWithAi } from "../askAiService";
 import { TranscriptDbError } from "../transcriptDb";
@@ -39,14 +39,14 @@ function mapAiError(error: unknown): never {
   });
 }
 
-function enforceIpLimit(
-  req: Parameters<typeof getClientKey>[0],
+async function enforceIpLimit(
+  clientKey: string,
   keyPrefix: string,
   maxRequests: number,
   windowMs: number,
   message: string
-): void {
-  const ipRate = checkRateLimit(getClientKey(req), {
+): Promise<void> {
+  const ipRate = await checkRateLimitDistributed(clientKey, {
     keyPrefix,
     maxRequests,
     windowMs,
@@ -76,8 +76,8 @@ export const aiRouter = router({
       })
     )
     .mutation(async ({ input, ctx }) => {
-      enforceIpLimit(
-        ctx.req,
+      await enforceIpLimit(
+        ctx.platform?.clientIp ?? getClientKey(ctx.req),
         "ai-generate-ip",
         30,
         60 * 60 * 1000,
@@ -92,7 +92,13 @@ export const aiRouter = router({
           requireConfiguredProvider: true,
         });
 
-        triggerAiJobWorkerDrain();
+        await dispatchEnqueuedAiJobs([
+          {
+            jobPublicId: job.publicId,
+            videoPublicId: input.publicId,
+            artifactType: job.artifactType,
+          },
+        ]);
 
         return {
           job: {
@@ -123,25 +129,40 @@ export const aiRouter = router({
       })
     )
     .mutation(async ({ input, ctx }) => {
-      enforceIpLimit(
-        ctx.req,
+      await enforceIpLimit(
+        ctx.platform?.clientIp ?? getClientKey(ctx.req),
         "ai-generate-ip",
         30,
         60 * 60 * 1000,
         "Too many AI generation requests from this network. Please try again later."
       );
 
+      let jobsToDispatch: Array<{
+        jobPublicId: string;
+        videoPublicId: string;
+        artifactType: "summary" | "chapters" | "learning_notes";
+      }> = [];
       try {
         const result = await enqueueBatchAiArtifactJobs(ctx.user, {
           videoPublicId: input.publicId,
           preferredProvider: input.preferredProvider,
           forceRegenerate: input.forceRegenerate,
-          onAnyQueued: () => triggerAiJobWorkerDrain(),
+          onAnyQueued: (queuedJobs) => {
+            jobsToDispatch = queuedJobs.map((job) => ({
+              jobPublicId: job.publicId,
+              videoPublicId: input.publicId,
+              artifactType: job.artifactType,
+            }));
+          },
         });
 
         return result;
       } catch (error) {
         mapAiError(error);
+      } finally {
+        if (jobsToDispatch.length > 0) {
+          await dispatchEnqueuedAiJobs(jobsToDispatch).catch(() => {});
+        }
       }
     }),
 
@@ -153,7 +174,7 @@ export const aiRouter = router({
       })
     )
     .mutation(async ({ input, ctx }) => {
-      const rate = checkRateLimit(`user:${ctx.user.id}`, {
+      const rate = await checkRateLimitDistributed(`user:${ctx.user.id}`, {
         keyPrefix: "ai-delete-user",
         maxRequests: 30,
         windowMs: 15 * 60 * 1000,
@@ -181,8 +202,8 @@ export const aiRouter = router({
       })
     )
     .query(async ({ input, ctx }) => {
-      enforceIpLimit(
-        ctx.req,
+      await enforceIpLimit(
+        ctx.platform?.clientIp ?? getClientKey(ctx.req),
         "ai-search-public-ip",
         60,
         60 * 1000,
@@ -209,8 +230,8 @@ export const aiRouter = router({
       })
     )
     .query(async ({ input, ctx }) => {
-      enforceIpLimit(
-        ctx.req,
+      await enforceIpLimit(
+        ctx.platform?.clientIp ?? getClientKey(ctx.req),
         "ai-search-video-ip",
         60,
         60 * 1000,
@@ -236,7 +257,7 @@ export const aiRouter = router({
       })
     )
     .query(async ({ input, ctx }) => {
-      const rate = checkRateLimit(`user:${ctx.user.id}`, {
+      const rate = await checkRateLimitDistributed(`user:${ctx.user.id}`, {
         keyPrefix: "ai-search-owner-user",
         maxRequests: 60,
         windowMs: 60 * 1000,
@@ -273,17 +294,17 @@ export const aiRouter = router({
       })
     )
     .mutation(async ({ input, ctx }) => {
-      const user15m = checkRateLimit(`user:${ctx.user.id}`, {
+      const user15m = await checkRateLimitDistributed(`user:${ctx.user.id}`, {
         keyPrefix: "ai-ask-user-15m",
         maxRequests: 15,
         windowMs: 15 * 60 * 1000,
       });
-      const user24h = checkRateLimit(`user:${ctx.user.id}`, {
+      const user24h = await checkRateLimitDistributed(`user:${ctx.user.id}`, {
         keyPrefix: "ai-ask-user-24h",
         maxRequests: 60,
         windowMs: 24 * 60 * 60 * 1000,
       });
-      const ip15m = checkRateLimit(getClientKey(ctx.req), {
+      const ip15m = await checkRateLimitDistributed(ctx.platform?.clientIp ?? getClientKey(ctx.req), {
         keyPrefix: "ai-ask-ip-15m",
         maxRequests: 30,
         windowMs: 15 * 60 * 1000,

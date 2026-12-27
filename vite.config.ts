@@ -77,6 +77,7 @@ function writeToLogFile(source: LogSource, entries: unknown[]) {
 function vitePluginManusDebugCollector(): Plugin {
   return {
     name: "manus-debug-collector",
+    apply: "serve",
 
     transformIndexHtml(html) {
       if (process.env.NODE_ENV === "production") {
@@ -163,15 +164,23 @@ function vitePluginPublicPlatformConfig(): Plugin {
       });
     },
     generateBundle() {
+      if (this.environment && this.environment.name !== "client") {
+        return;
+      }
       this.emitFile({ type: "asset", fileName: "api/platform/config.js", source: publicPlatformScript() });
     },
   };
 }
 
-const plugins = [vitePluginPublicPlatformConfig(), react(), tailwindcss(), jsxLocPlugin(), vitePluginManusDebugCollector()];
+const basePlugins = [
+  vitePluginPublicPlatformConfig(),
+  react(),
+  tailwindcss(),
+  jsxLocPlugin(),
+  vitePluginManusDebugCollector(),
+];
 
-export default defineConfig({
-  plugins,
+const sharedViteConfig = {
   resolve: {
     alias: {
       "@": path.resolve(import.meta.dirname, "client", "src"),
@@ -202,4 +211,49 @@ export default defineConfig({
       deny: ["**/.*"],
     },
   },
+};
+
+export const nodeViteConfig = defineConfig({
+  ...sharedViteConfig,
+  plugins: basePlugins,
+});
+
+export default defineConfig(async () => {
+  if (process.env.MYTUBE_BUILD_TARGET === "node") {
+    return {
+      ...sharedViteConfig,
+      plugins: basePlugins,
+    };
+  }
+
+  const { cloudflare } = await import("@cloudflare/vite-plugin");
+  return {
+    ...sharedViteConfig,
+    plugins: [
+      vitePluginPublicPlatformConfig(),
+      react(),
+      cloudflare({
+        configPath: path.resolve(import.meta.dirname, "wrangler.jsonc"),
+        viteEnvironment: { name: "worker" },
+      }),
+      tailwindcss(),
+      jsxLocPlugin(),
+      vitePluginManusDebugCollector(),
+    ],
+    environments: {
+      client: {
+        build: {
+          outDir: path.resolve(import.meta.dirname, "dist/public"),
+          emptyOutDir: true,
+        },
+      },
+      worker: {
+        build: {
+          outDir: path.resolve(import.meta.dirname, "dist/worker"),
+          emptyOutDir: true,
+          sourcemap: true,
+        },
+      },
+    },
+  };
 });

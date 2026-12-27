@@ -1,7 +1,7 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { REPORT_CATEGORIES, REPORT_STATUSES } from "../../drizzle/schema";
-import { checkRateLimit } from "../_core/rateLimit";
+import { checkRateLimitDistributed } from "../_core/rateLimit";
 import { adminProcedure, router } from "../_core/trpc";
 import {
   AdminError,
@@ -41,8 +41,8 @@ function mapAdminError(error: unknown): never {
   });
 }
 
-function enforceAdminRateLimit(userId: number, kind: "read" | "write"): void {
-  const rate = checkRateLimit(`user:${userId}`, {
+async function enforceAdminRateLimit(userId: number, kind: "read" | "write"): Promise<void> {
+  const rate = await checkRateLimitDistributed(`user:${userId}`, {
     keyPrefix: kind === "read" ? "admin-moderation-read" : "admin-moderation-write",
     maxRequests: kind === "read" ? 120 : 60,
     windowMs: 60_000,
@@ -57,7 +57,7 @@ function enforceAdminRateLimit(userId: number, kind: "read" | "write"): void {
 
 export const adminRouter = router({
   getModerationOverview: adminProcedure.query(async ({ ctx }) => {
-    enforceAdminRateLimit(ctx.user.id, "read");
+    await enforceAdminRateLimit(ctx.user.id, "read");
     try {
       return await getModerationOverview();
     } catch (error) {
@@ -78,7 +78,7 @@ export const adminRouter = router({
         .optional()
     )
     .query(async ({ input, ctx }) => {
-      enforceAdminRateLimit(ctx.user.id, "read");
+      await enforceAdminRateLimit(ctx.user.id, "read");
       try {
         return await searchAdminReports(input ?? {});
       } catch (error) {
@@ -89,7 +89,7 @@ export const adminRouter = router({
   getVideoModerationTarget: adminProcedure
     .input(z.object({ videoPublicId: publicIdSchema }))
     .query(async ({ input, ctx }) => {
-      enforceAdminRateLimit(ctx.user.id, "read");
+      await enforceAdminRateLimit(ctx.user.id, "read");
       try {
         return await getVideoModerationTarget(input.videoPublicId);
       } catch (error) {
@@ -100,7 +100,7 @@ export const adminRouter = router({
   getVideoModerationHistory: adminProcedure
     .input(z.object({ videoPublicId: publicIdSchema }))
     .query(async ({ input, ctx }) => {
-      enforceAdminRateLimit(ctx.user.id, "read");
+      await enforceAdminRateLimit(ctx.user.id, "read");
       try {
         return await getVideoModerationHistory(input.videoPublicId);
       } catch (error) {
@@ -117,7 +117,7 @@ export const adminRouter = router({
       })
     )
     .mutation(async ({ input, ctx }) => {
-      enforceAdminRateLimit(ctx.user.id, "write");
+      await enforceAdminRateLimit(ctx.user.id, "write");
       try {
         return await blockVideo(input.videoPublicId, ctx.user.id, {
           reason: input.reason,
@@ -137,7 +137,7 @@ export const adminRouter = router({
       })
     )
     .mutation(async ({ input, ctx }) => {
-      enforceAdminRateLimit(ctx.user.id, "write");
+      await enforceAdminRateLimit(ctx.user.id, "write");
       try {
         return await restoreVideo(input.videoPublicId, ctx.user.id, {
           reason: input.reason,
@@ -158,7 +158,7 @@ export const adminRouter = router({
       })
     )
     .mutation(async ({ input, ctx }) => {
-      enforceAdminRateLimit(ctx.user.id, "write");
+      await enforceAdminRateLimit(ctx.user.id, "write");
       try {
         return await setVideoVisibility(input.videoPublicId, ctx.user.id, {
           visibility: input.visibility,

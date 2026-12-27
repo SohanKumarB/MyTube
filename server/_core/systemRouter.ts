@@ -14,7 +14,7 @@ export const systemRouter = router({
       ok: true,
     })),
 
-  aiStatus: publicProcedure.query(() => getAIStatus()),
+  aiStatus: publicProcedure.query(({ ctx }) => getAIStatus(ctx.platform?.env)),
 
   notifyOwner: adminProcedure
     .input(

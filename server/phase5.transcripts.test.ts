@@ -277,6 +277,30 @@ describe("Stage 1: Transcript Parser & Sanitizer", () => {
     expect(() =>
       parseAndNormalizeTranscript({ format: "vtt", content: `WEBVTT\n\n${manyCues}` })
     ).toThrow(/15,000 cue limit/);
+
+    // Multi-byte Unicode UTF-8 byte-length boundary check via TextEncoder without global Buffer
+    const maxExactMultiByte = "😀".repeat(MAX_TRANSCRIPT_BYTES / 4); // 131,072 chars = 524,288 bytes <= MAX_TRANSCRIPT_BYTES
+    expect(new TextEncoder().encode(maxExactMultiByte).byteLength).toBe(MAX_TRANSCRIPT_BYTES);
+    // Note: char length < MAX_TRANSCRIPT_TEXT_CHARS (300,000), so byte-cap check is exact!
+    vi.stubGlobal("Buffer", undefined);
+    try {
+      const parsedMax = parseAndNormalizeTranscript({
+        format: "text",
+        content: maxExactMultiByte,
+      });
+      expect(parsedMax.wordCount).toBe(1);
+      expect(parsedMax.contentHash).toMatch(/^[a-f0-9]{64}$/);
+
+      // Adding just 1 ASCII byte exceeds MAX_TRANSCRIPT_BYTES even though string.length < 300,000
+      expect(() =>
+        parseAndNormalizeTranscript({
+          format: "text",
+          content: `${maxExactMultiByte}a`,
+        })
+      ).toThrow(/512 KB maximum size/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

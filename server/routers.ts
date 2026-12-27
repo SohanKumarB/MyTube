@@ -1,6 +1,6 @@
 import { systemRouter } from "./_core/systemRouter";
 import { publicProcedure, router } from "./_core/trpc";
-import * as db from "./db";
+import * as db from "./dbCore";
 import { adminRouter } from "./routers/adminRouter";
 import { aiRouter } from "./routers/aiRouter";
 import { authRouter } from "./routers/authRouter";

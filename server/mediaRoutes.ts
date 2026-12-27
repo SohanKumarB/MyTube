@@ -128,7 +128,11 @@ export function registerMediaRoutes(app: Express): void {
         throw dbErr;
       }
 
-      res.status(201).json(saved);
+      res.status(201).json({
+        storageKey: saved.storageKey,
+        mimeType: saved.mimeType,
+        fileSizeBytes: saved.fileSizeBytes,
+      });
     } catch (error) {
       if (error instanceof MediaValidationError) {
         res.status(error.statusCode).json({ error: error.message });
@@ -196,7 +200,9 @@ export function registerMediaRoutes(app: Express): void {
         });
       } else {
         res.status(201).json({
-          ...saved,
+          storageKey: saved.storageKey,
+          mimeType: saved.mimeType,
+          fileSizeBytes: saved.fileSizeBytes,
           url: `/api/media/asset/${saved.storageKey}`,
         });
       }
@@ -241,10 +247,11 @@ export function registerMediaRoutes(app: Express): void {
       const stat = await fs.promises.stat(filePath);
       const derivedMime = getMimeFromStorageKey(video.videoStorageKey);
       const mimeType = isAllowedMediaMime(video.mimeType) ? video.mimeType : derivedMime;
+      // Only publicly visible, ready videos may be cached publicly.
       const cacheControl =
-        video.visibility === "private" || video.status !== "ready"
-          ? "private, no-store"
-          : "public, max-age=3600";
+        video.visibility === "public" && video.status === "ready"
+          ? "public, max-age=3600"
+          : "private, no-store";
       streamFileWithRangeSupport(req, res, filePath, mimeType, stat.size, cacheControl);
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code === "ENOENT" || error instanceof MediaValidationError) {
@@ -286,10 +293,11 @@ export function registerMediaRoutes(app: Express): void {
       const filePath = resolveSafeStoragePath(video.thumbnailStorageKey);
       const stat = await fs.promises.stat(filePath);
       const mimeType = getMimeFromStorageKey(video.thumbnailStorageKey);
+      // Unlisted, private, and non-ready thumbnails must never be cached publicly.
       const cacheControl =
-        video.visibility === "private" || video.status !== "ready"
-          ? "private, no-store"
-          : "public, max-age=86400";
+        video.visibility === "public" && video.status === "ready"
+          ? "public, max-age=86400"
+          : "private, no-store";
       streamFileWithRangeSupport(req, res, filePath, mimeType, stat.size, cacheControl);
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code === "ENOENT" || error instanceof MediaValidationError) {

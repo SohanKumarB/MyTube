@@ -1,7 +1,7 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import * as activityDb from "../activityDb";
-import { checkRateLimit } from "../_core/rateLimit";
+import { checkRateLimitDistributed } from "../_core/rateLimit";
 import { protectedProcedure, router } from "../_core/trpc";
 import { SocialError } from "../socialDb";
 
@@ -36,7 +36,7 @@ export const historyRouter = router({
       })
     )
     .mutation(async ({ input, ctx }) => {
-      const rate = checkRateLimit(`user:${ctx.user.id}`, {
+      const rate = await checkRateLimitDistributed(`user:${ctx.user.id}`, {
         keyPrefix: "history-record",
         maxRequests: 120,
         windowMs: 60_000,

@@ -1,6 +1,6 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
-import { checkRateLimit, getClientKey } from "../_core/rateLimit";
+import { checkRateLimitDistributed, getClientKey } from "../_core/rateLimit";
 import { protectedProcedure, publicProcedure, router } from "../_core/trpc";
 import {
   deleteVideoTranscript,
@@ -39,13 +39,16 @@ function mapTranscriptError(error: unknown): never {
   });
 }
 
-function enforceWriteRateLimit(userId: number, req: Parameters<typeof getClientKey>[0]): void {
-  const userRate = checkRateLimit(`user:${userId}`, {
+async function enforceWriteRateLimit(
+  userId: number,
+  clientIp: string
+): Promise<void> {
+  const userRate = await checkRateLimitDistributed(`user:${userId}`, {
     keyPrefix: "transcript-write-user",
     maxRequests: 30,
     windowMs: 15 * 60 * 1000,
   });
-  const ipRate = checkRateLimit(getClientKey(req), {
+  const ipRate = await checkRateLimitDistributed(clientIp, {
     keyPrefix: "transcript-write-ip",
     maxRequests: 60,
     windowMs: 15 * 60 * 1000,
@@ -70,7 +73,7 @@ export const transcriptRouter = router({
     }),
 
   save: protectedProcedure.input(saveTranscriptSchema).mutation(async ({ input, ctx }) => {
-    enforceWriteRateLimit(ctx.user.id, ctx.req);
+    await enforceWriteRateLimit(ctx.user.id, ctx.platform?.clientIp ?? getClientKey(ctx.req));
     try {
       return await upsertCreatorTranscript(ctx.user, input);
     } catch (error) {
@@ -86,7 +89,7 @@ export const transcriptRouter = router({
       })
     )
     .mutation(async ({ input, ctx }) => {
-      enforceWriteRateLimit(ctx.user.id, ctx.req);
+      await enforceWriteRateLimit(ctx.user.id, ctx.platform?.clientIp ?? getClientKey(ctx.req));
       try {
         return await updateTranscriptExternalAiConsent(
           ctx.user,
@@ -101,7 +104,7 @@ export const transcriptRouter = router({
   delete: protectedProcedure
     .input(z.object({ publicId: publicIdSchema }))
     .mutation(async ({ input, ctx }) => {
-      enforceWriteRateLimit(ctx.user.id, ctx.req);
+      await enforceWriteRateLimit(ctx.user.id, ctx.platform?.clientIp ?? getClientKey(ctx.req));
       try {
         return await deleteVideoTranscript(ctx.user, input.publicId);
       } catch (error) {

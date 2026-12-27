@@ -1,6 +1,6 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
-import { checkRateLimit, getClientKey } from "../_core/rateLimit";
+import { checkRateLimitDistributed, getClientKey } from "../_core/rateLimit";
 import { adminProcedure, protectedProcedure, router } from "../_core/trpc";
 import {
   claimAdminReport,
@@ -93,7 +93,7 @@ export const reportRouter = router({
     .mutation(async ({ input, ctx }) => {
       const userKey = `user:${ctx.user.id}`;
 
-      const user15m = checkRateLimit(userKey, {
+      const user15m = await checkRateLimitDistributed(userKey, {
         keyPrefix: "report-submit-user-15m",
         maxRequests: 5,
         windowMs: 15 * 60_000,
@@ -105,7 +105,7 @@ export const reportRouter = router({
         });
       }
 
-      const user24h = checkRateLimit(userKey, {
+      const user24h = await checkRateLimitDistributed(userKey, {
         keyPrefix: "report-submit-user-24h",
         maxRequests: 20,
         windowMs: 24 * 60 * 60_000,
@@ -117,8 +117,8 @@ export const reportRouter = router({
         });
       }
 
-      const ipKey = getClientKey(ctx.req);
-      const ip15m = checkRateLimit(ipKey, {
+      const ipKey = ctx.platform?.clientIp ?? getClientKey(ctx.req);
+      const ip15m = await checkRateLimitDistributed(ipKey, {
         keyPrefix: "report-submit-ip-15m",
         maxRequests: 10,
         windowMs: 15 * 60_000,
@@ -179,7 +179,7 @@ export const reportRouter = router({
         .optional()
     )
     .query(async ({ input, ctx }) => {
-      const rate = checkRateLimit(`user:${ctx.user.id}`, {
+      const rate = await checkRateLimitDistributed(`user:${ctx.user.id}`, {
         keyPrefix: "admin-report-read",
         maxRequests: 120,
         windowMs: 60_000,
@@ -201,7 +201,7 @@ export const reportRouter = router({
   adminGetById: adminProcedure
     .input(z.object({ reportPublicId: z.string().trim().min(1).max(32) }))
     .query(async ({ input, ctx }) => {
-      const rate = checkRateLimit(`user:${ctx.user.id}`, {
+      const rate = await checkRateLimitDistributed(`user:${ctx.user.id}`, {
         keyPrefix: "admin-report-read",
         maxRequests: 120,
         windowMs: 60_000,
@@ -223,7 +223,7 @@ export const reportRouter = router({
   adminClaim: adminProcedure
     .input(z.object({ reportPublicId: z.string().trim().min(1).max(32) }))
     .mutation(async ({ input, ctx }) => {
-      const rate = checkRateLimit(`user:${ctx.user.id}`, {
+      const rate = await checkRateLimitDistributed(`user:${ctx.user.id}`, {
         keyPrefix: "admin-report-write",
         maxRequests: 60,
         windowMs: 60_000,
@@ -245,7 +245,7 @@ export const reportRouter = router({
   adminUpdateStatus: adminProcedure
     .input(updateStatusSchema)
     .mutation(async ({ input, ctx }) => {
-      const rate = checkRateLimit(`user:${ctx.user.id}`, {
+      const rate = await checkRateLimitDistributed(`user:${ctx.user.id}`, {
         keyPrefix: "admin-report-write",
         maxRequests: 60,
         windowMs: 60_000,

@@ -1,4 +1,20 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { NextFunction, Request, Response } from "express";
+
+export class RateLimiterUnavailableError extends Error {
+  readonly statusCode = 503;
+  constructor(message = "Distributed rate limiter is unavailable.") {
+    super(message);
+    this.name = "RateLimiterUnavailableError";
+  }
+}
+
+function isWorkerRuntime(): boolean {
+  return (
+    typeof navigator !== "undefined" &&
+    navigator.userAgent === "Cloudflare-Workers"
+  );
+}
 
 interface Bucket {
   count: number;
@@ -12,6 +28,26 @@ export interface RateLimitOptions {
   keyPrefix: string;
   maxRequests: number;
   windowMs: number;
+}
+
+export interface RateLimitResult {
+  allowed: boolean;
+  remaining: number;
+  retryAfterSeconds: number;
+}
+
+export type DistributedRateLimiter = (
+  identifier: string,
+  options: RateLimitOptions
+) => Promise<RateLimitResult>;
+
+const scopedRateLimiter = new AsyncLocalStorage<DistributedRateLimiter>();
+
+export function runWithRateLimiter<T>(
+  limiter: DistributedRateLimiter,
+  fn: () => T
+): T {
+  return scopedRateLimiter.run(limiter, fn);
 }
 
 /**
@@ -40,11 +76,10 @@ export function getRateLimitBucketCount(): number {
   return buckets.size;
 }
 
-export function checkRateLimit(identifier: string, options: RateLimitOptions): {
-  allowed: boolean;
-  remaining: number;
-  retryAfterSeconds: number;
-} {
+export function checkRateLimit(
+  identifier: string,
+  options: RateLimitOptions
+): RateLimitResult {
   const now = Date.now();
   if (buckets.size >= MAX_BUCKETS_BEFORE_PRUNE) {
     pruneRateLimits(now);
@@ -76,6 +111,22 @@ export function checkRateLimit(identifier: string, options: RateLimitOptions): {
     remaining: Math.max(0, options.maxRequests - current.count),
     retryAfterSeconds: Math.max(1, Math.ceil((current.resetAt - now) / 1000)),
   };
+}
+
+export async function checkRateLimitDistributed(
+  identifier: string,
+  options: RateLimitOptions
+): Promise<RateLimitResult> {
+  const scoped = scopedRateLimiter.getStore();
+  if (scoped) {
+    return scoped(identifier, options);
+  }
+  if (isWorkerRuntime()) {
+    throw new RateLimiterUnavailableError(
+      "Distributed RATE_LIMITER binding is missing in Cloudflare Workers runtime."
+    );
+  }
+  return checkRateLimit(identifier, options);
 }
 
 export function expressRateLimit(options: RateLimitOptions) {

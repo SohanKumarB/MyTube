@@ -1,8 +1,7 @@
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
 import {
   AI_CONSENT_PURPOSE,
   AI_DISCLOSURE_VERSION,
-  videoAiJobs,
   videoTranscriptSegments,
   videoTranscripts,
   videos,
@@ -10,67 +9,125 @@ import {
   type User,
   type Video,
 } from "../drizzle/schema";
-import { getDb, type AppDatabase } from "./db";
+import { isSqliteUniqueError, resolveDbHandle, type SqlStatement } from "./dbAdapter";
 import {
   parseAndNormalizeTranscript,
   TranscriptValidationError,
   type TranscriptInputFormat,
 } from "./transcriptParser";
 
-const SEGMENT_INSERT_BATCH_SIZE = 100; // 100 * 6 bind params stays well under SQLite variable limits
+// Single-row INSERT ... SELECT avoids SQLite/D1 SQLITE_MAX_COMPOUND_SELECT limits regardless of cue count.
 
-type SqliteTx = Parameters<Parameters<AppDatabase["transaction"]>[0]>[0];
-
-function syncTranscriptFtsInTx(tx: SqliteTx, videoId: number, fullText: string | null): void {
-  tx.run(sql`DELETE FROM video_transcript_fts WHERE videoId = ${videoId}`);
-  if (fullText !== null && fullText.length > 0) {
-    tx.run(sql`INSERT INTO video_transcript_fts (videoId, fullText) VALUES (${videoId}, ${fullText})`);
-  }
+interface TranscriptCommitGuard {
+  transcriptId: number;
+  expectedVersion: number;
+  sourceType: TranscriptSourceType;
+  language: string;
+  contentHash: string;
+  allowExternalAi: number;
+  updatedAtMs: number;
 }
 
-function clearSegmentFtsInTx(tx: SqliteTx, videoId: number): void {
-  tx.run(sql`DELETE FROM video_transcript_segment_fts WHERE videoId = ${videoId}`);
+const TRANSCRIPT_COMMIT_EXISTS_SQL = `EXISTS (
+  SELECT 1
+  FROM video_transcripts
+  WHERE id = ?
+    AND version = ?
+    AND sourceType = ?
+    AND language = ?
+    AND contentHash = ?
+    AND allowExternalAi = ?
+    AND updatedAt = ?
+)`;
+
+function guardParams(guard: TranscriptCommitGuard): unknown[] {
+  return [
+    guard.transcriptId,
+    guard.expectedVersion,
+    guard.sourceType,
+    guard.language,
+    guard.contentHash,
+    guard.allowExternalAi,
+    guard.updatedAtMs,
+  ];
 }
 
-function insertSegmentFtsBatchInTx(
-  tx: SqliteTx,
+function buildSyncTranscriptFtsStatements(
   videoId: number,
-  rows: Array<{ id: number; startMs: number; text: string }>
-): void {
-  if (rows.length === 0) return;
-  const tuples = sql.join(
-    rows.map((r) => sql`(${videoId}, ${r.id}, ${r.startMs}, ${r.text})`),
-    sql`, `
-  );
-  tx.run(
-    sql`INSERT INTO video_transcript_segment_fts (videoId, segmentId, startMs, text) VALUES ${tuples}`
-  );
+  fullText: string | null,
+  guard?: TranscriptCommitGuard
+): SqlStatement[] {
+  const stmts: SqlStatement[] = [
+    guard
+      ? {
+          sql: `DELETE FROM video_transcript_fts WHERE videoId = ? AND ${TRANSCRIPT_COMMIT_EXISTS_SQL}`,
+          params: [videoId, ...guardParams(guard)],
+        }
+      : {
+          sql: "DELETE FROM video_transcript_fts WHERE videoId = ?",
+          params: [videoId],
+        },
+  ];
+  if (fullText !== null && fullText.length > 0) {
+    stmts.push(
+      guard
+        ? {
+            sql: `INSERT INTO video_transcript_fts (videoId, fullText)
+                  SELECT ?, ?
+                  WHERE ${TRANSCRIPT_COMMIT_EXISTS_SQL}`,
+            params: [videoId, fullText, ...guardParams(guard)],
+          }
+        : {
+            sql: "INSERT INTO video_transcript_fts (videoId, fullText) VALUES (?, ?)",
+            params: [videoId, fullText],
+          }
+    );
+  }
+  return stmts;
 }
 
-function cancelActiveAiJobsInTx(
-  tx: SqliteTx,
+function buildClearSegmentFtsStatement(
+  videoId: number,
+  guard?: TranscriptCommitGuard
+): SqlStatement {
+  return guard
+    ? {
+        sql: `DELETE FROM video_transcript_segment_fts WHERE videoId = ? AND ${TRANSCRIPT_COMMIT_EXISTS_SQL}`,
+        params: [videoId, ...guardParams(guard)],
+      }
+    : {
+        sql: "DELETE FROM video_transcript_segment_fts WHERE videoId = ?",
+        params: [videoId],
+      };
+}
+
+function buildCancelActiveAiJobsStatement(
   videoId: number,
   errorCode: string,
   errorMessage: string,
-  now: Date
-): void {
-  tx.update(videoAiJobs)
-    .set({
-      status: "cancelled",
+  nowMs: number,
+  guard?: TranscriptCommitGuard
+): SqlStatement {
+  return {
+    sql: `UPDATE video_ai_jobs
+          SET status = 'cancelled',
+              errorCode = ?,
+              errorMessage = ?,
+              leaseOwner = NULL,
+              lockedAt = NULL,
+              completedAt = ?,
+              updatedAt = ?
+          WHERE videoId = ?
+            AND status IN ('queued', 'processing')${guard ? ` AND ${TRANSCRIPT_COMMIT_EXISTS_SQL}` : ""}`,
+    params: [
       errorCode,
       errorMessage,
-      leaseOwner: null,
-      lockedAt: null,
-      completedAt: now,
-      updatedAt: now,
-    })
-    .where(
-      and(
-        eq(videoAiJobs.videoId, videoId),
-        inArray(videoAiJobs.status, ["queued", "processing"])
-      )
-    )
-    .run();
+      nowMs,
+      nowMs,
+      videoId,
+      ...(guard ? guardParams(guard) : []),
+    ],
+  };
 }
 
 export class TranscriptDbError extends Error {
@@ -165,7 +222,7 @@ export async function getVideoTranscriptForViewer(
   videoPublicId: string,
   viewer: User | null
 ): Promise<ViewerTranscriptResponse> {
-  const db = await getDb();
+  const { drizzle: db } = await resolveDbHandle();
   const [video] = await db
     .select()
     .from(videos)
@@ -223,202 +280,324 @@ export async function upsertCreatorTranscript(
     allowExternalAi?: boolean;
   }
 ): Promise<{ unchanged: boolean; transcript: TranscriptDetailsView }> {
-  const db = await getDb();
+  const { drizzle: db, raw } = await resolveDbHandle();
 
-  return db.transaction((tx) => {
-    const video = tx
-      .select()
-      .from(videos)
-      .where(eq(videos.publicId, input.publicId))
-      .limit(1)
-      .all()[0];
+  const [video] = await db
+    .select()
+    .from(videos)
+    .where(eq(videos.publicId, input.publicId))
+    .limit(1);
 
-    if (!video) {
-      throw new TranscriptDbError("NOT_FOUND", "Video not found.");
+  if (!video) {
+    throw new TranscriptDbError("NOT_FOUND", "Video not found.");
+  }
+  if (video.userId !== actor.id) {
+    throw new TranscriptDbError("FORBIDDEN", "Only the video owner can manage transcripts.");
+  }
+  if (video.status === "blocked") {
+    throw new TranscriptDbError(
+      "FORBIDDEN",
+      "This video is blocked by moderation and transcripts cannot be modified."
+    );
+  }
+
+  let parsed;
+  try {
+    parsed = parseAndNormalizeTranscript({
+      format: input.format,
+      content: input.content,
+      language: input.language,
+      videoDurationSeconds: video.durationSeconds,
+    });
+  } catch (err) {
+    if (err instanceof TranscriptValidationError) {
+      throw new TranscriptDbError("BAD_REQUEST", err.message);
     }
-    if (video.userId !== actor.id) {
-      throw new TranscriptDbError("FORBIDDEN", "Only the video owner can manage transcripts.");
-    }
-    if (video.status === "blocked") {
-      throw new TranscriptDbError(
-        "FORBIDDEN",
-        "This video is blocked by moderation and transcripts cannot be modified."
-      );
-    }
+    throw err;
+  }
 
-    let parsed;
-    try {
-      parsed = parseAndNormalizeTranscript({
-        format: input.format,
-        content: input.content,
-        language: input.language,
-        videoDurationSeconds: video.durationSeconds,
-      });
-    } catch (err) {
-      if (err instanceof TranscriptValidationError) {
-        throw new TranscriptDbError("BAD_REQUEST", err.message);
-      }
-      throw err;
-    }
+  const [existing] = await db
+    .select()
+    .from(videoTranscripts)
+    .where(eq(videoTranscripts.videoId, video.id))
+    .limit(1);
 
-    const existing = tx
-      .select()
-      .from(videoTranscripts)
-      .where(eq(videoTranscripts.videoId, video.id))
-      .limit(1)
-      .all()[0];
+  const now = new Date();
+  const nowMs = now.getTime();
+  const desiredConsent =
+    input.allowExternalAi !== undefined
+      ? input.allowExternalAi
+      : existing
+        ? existing.allowExternalAi
+        : false;
 
-    const now = new Date();
-    const desiredConsent =
-      input.allowExternalAi !== undefined
-        ? input.allowExternalAi
-        : existing
-          ? existing.allowExternalAi
-          : false;
+  const existingConsentAtMs = existing?.externalAiConsentAt
+    ? existing.externalAiConsentAt.getTime()
+    : null;
+  const effectiveConsentAtMs = desiredConsent
+    ? existing?.allowExternalAi
+      ? (existingConsentAtMs ?? nowMs)
+      : nowMs
+    : null;
+  const effectiveConsentPurpose = desiredConsent ? AI_CONSENT_PURPOSE : null;
+  const effectiveDisclosureVersion = desiredConsent ? AI_DISCLOSURE_VERSION : null;
 
-    const consentFields = desiredConsent
-      ? {
-          allowExternalAi: true,
-          externalAiConsentAt: existing?.allowExternalAi ? (existing.externalAiConsentAt ?? now) : now,
-          externalAiConsentPurpose: AI_CONSENT_PURPOSE,
-          externalAiDisclosureVersion: AI_DISCLOSURE_VERSION,
-        }
-      : {
-          allowExternalAi: false,
-          externalAiConsentAt: null,
-          externalAiConsentPurpose: null,
-          externalAiDisclosureVersion: null,
-        };
-
-    if (
-      existing &&
-      existing.contentHash === parsed.contentHash &&
-      existing.sourceType === parsed.sourceType &&
-      existing.language === parsed.language
-    ) {
-      if (existing.allowExternalAi === desiredConsent) {
-        return {
-          unchanged: true,
-          transcript: formatTranscriptView(video.publicId, existing, true),
-        };
-      }
-
-      const [updatedConsent] = tx
-        .update(videoTranscripts)
-        .set({ ...consentFields, updatedAt: now })
-        .where(eq(videoTranscripts.id, existing.id))
-        .returning()
-        .all();
-
-      if (!desiredConsent) {
-        cancelActiveAiJobsInTx(
-          tx,
-          video.id,
-          "CONSENT_REVOKED",
-          "External AI consent was revoked.",
-          now
-        );
-      }
-
+  if (
+    existing &&
+    existing.contentHash === parsed.contentHash &&
+    existing.sourceType === parsed.sourceType &&
+    existing.language === parsed.language
+  ) {
+    if (existing.allowExternalAi === desiredConsent) {
       return {
-        unchanged: false,
-        transcript: formatTranscriptView(video.publicId, updatedConsent ?? existing, true),
+        unchanged: true,
+        transcript: formatTranscriptView(video.publicId, existing, true),
       };
     }
 
-    let savedRow: typeof videoTranscripts.$inferSelect | undefined;
+    const statements: SqlStatement[] = [
+      {
+        sql: `UPDATE video_transcripts
+              SET allowExternalAi = ?,
+                  externalAiConsentAt = ?,
+                  externalAiConsentPurpose = ?,
+                  externalAiDisclosureVersion = ?,
+                  updatedAt = ?
+              WHERE id = ?`,
+        params: [
+          desiredConsent ? 1 : 0,
+          effectiveConsentAtMs,
+          effectiveConsentPurpose,
+          effectiveDisclosureVersion,
+          nowMs,
+          existing.id,
+        ],
+      },
+    ];
 
-    if (existing) {
-      tx.delete(videoTranscriptSegments)
-        .where(eq(videoTranscriptSegments.transcriptId, existing.id))
-        .run();
-
-      savedRow = tx
-        .update(videoTranscripts)
-        .set({
-          sourceType: parsed.sourceType,
-          language: parsed.language,
-          version: existing.version + 1,
-          hasTimestamps: parsed.hasTimestamps,
-          cueCount: parsed.cueCount,
-          wordCount: parsed.wordCount,
-          contentHash: parsed.contentHash,
-          fullText: parsed.fullText,
-          vttText: parsed.vttText,
-          createdByUserId: actor.id,
-          ...consentFields,
-          updatedAt: now,
-        })
-        .where(eq(videoTranscripts.id, existing.id))
-        .returning()
-        .all()[0];
-    } else {
-      savedRow = tx
-        .insert(videoTranscripts)
-        .values({
-          videoId: video.id,
-          sourceType: parsed.sourceType,
-          language: parsed.language,
-          version: 1,
-          hasTimestamps: parsed.hasTimestamps,
-          cueCount: parsed.cueCount,
-          wordCount: parsed.wordCount,
-          contentHash: parsed.contentHash,
-          fullText: parsed.fullText,
-          vttText: parsed.vttText,
-          createdByUserId: actor.id,
-          ...consentFields,
-          createdAt: now,
-          updatedAt: now,
-        })
-        .returning()
-        .all()[0];
-    }
-
-    if (!savedRow) {
-      throw new Error("Failed to persist transcript record.");
-    }
-
-    clearSegmentFtsInTx(tx, video.id);
-    if (parsed.segments.length > 0) {
-      for (let i = 0; i < parsed.segments.length; i += SEGMENT_INSERT_BATCH_SIZE) {
-        const chunk = parsed.segments.slice(i, i + SEGMENT_INSERT_BATCH_SIZE).map((seg) => ({
-          transcriptId: savedRow.id,
-          videoId: video.id,
-          cueIndex: seg.cueIndex,
-          startMs: seg.startMs,
-          endMs: seg.endMs,
-          text: seg.text,
-        }));
-        const inserted = tx
-          .insert(videoTranscriptSegments)
-          .values(chunk)
-          .returning({
-            id: videoTranscriptSegments.id,
-            startMs: videoTranscriptSegments.startMs,
-            text: videoTranscriptSegments.text,
-          })
-          .all();
-        insertSegmentFtsBatchInTx(tx, video.id, inserted);
-      }
-    }
-
-    syncTranscriptFtsInTx(tx, video.id, parsed.fullText);
-    if (existing) {
-      cancelActiveAiJobsInTx(
-        tx,
-        video.id,
-        "TRANSCRIPT_CHANGED",
-        "Transcript was replaced before AI generation completed.",
-        now
+    if (!desiredConsent) {
+      statements.push(
+        buildCancelActiveAiJobsStatement(
+          video.id,
+          "CONSENT_REVOKED",
+          "External AI consent was revoked.",
+          nowMs
+        )
       );
     }
 
+    await raw.batch(statements);
+
+    const [updatedConsent] = await db
+      .select()
+      .from(videoTranscripts)
+      .where(eq(videoTranscripts.id, existing.id))
+      .limit(1);
+
     return {
       unchanged: false,
-      transcript: formatTranscriptView(video.publicId, savedRow, true),
+      transcript: formatTranscriptView(video.publicId, updatedConsent ?? existing, true),
     };
-  });
+  }
+
+  const statements: SqlStatement[] = [];
+  let commitGuard: TranscriptCommitGuard | undefined;
+
+  if (existing) {
+    commitGuard = {
+      transcriptId: existing.id,
+      expectedVersion: existing.version + 1,
+      sourceType: parsed.sourceType,
+      language: parsed.language,
+      contentHash: parsed.contentHash,
+      allowExternalAi: desiredConsent ? 1 : 0,
+      updatedAtMs: nowMs,
+    };
+
+    // Execute optimistic UPDATE first, then gate every segment/FTS/job mutation on this exact commit.
+    statements.push({
+      sql: `UPDATE video_transcripts
+            SET sourceType = ?,
+                language = ?,
+                version = version + 1,
+                hasTimestamps = ?,
+                cueCount = ?,
+                wordCount = ?,
+                contentHash = ?,
+                fullText = ?,
+                vttText = ?,
+                createdByUserId = ?,
+                allowExternalAi = ?,
+                externalAiConsentAt = ?,
+                externalAiConsentPurpose = ?,
+                externalAiDisclosureVersion = ?,
+                updatedAt = ?
+            WHERE id = ?
+              AND version = ?`,
+      params: [
+        parsed.sourceType,
+        parsed.language,
+        parsed.hasTimestamps ? 1 : 0,
+        parsed.cueCount,
+        parsed.wordCount,
+        parsed.contentHash,
+        parsed.fullText,
+        parsed.vttText,
+        actor.id,
+        desiredConsent ? 1 : 0,
+        effectiveConsentAtMs,
+        effectiveConsentPurpose,
+        effectiveDisclosureVersion,
+        nowMs,
+        existing.id,
+        existing.version,
+      ],
+    });
+    statements.push({
+      sql: `DELETE FROM video_transcript_segments WHERE transcriptId = ? AND ${TRANSCRIPT_COMMIT_EXISTS_SQL}`,
+      params: [existing.id, ...guardParams(commitGuard)],
+    });
+  } else {
+    statements.push({
+      sql: `INSERT INTO video_transcripts (
+              videoId, sourceType, language, version, hasTimestamps,
+              cueCount, wordCount, contentHash, fullText, vttText,
+              createdByUserId, allowExternalAi, externalAiConsentAt,
+              externalAiConsentPurpose, externalAiDisclosureVersion,
+              createdAt, updatedAt
+            ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      params: [
+        video.id,
+        parsed.sourceType,
+        parsed.language,
+        parsed.hasTimestamps ? 1 : 0,
+        parsed.cueCount,
+        parsed.wordCount,
+        parsed.contentHash,
+        parsed.fullText,
+        parsed.vttText,
+        actor.id,
+        desiredConsent ? 1 : 0,
+        effectiveConsentAtMs,
+        effectiveConsentPurpose,
+        effectiveDisclosureVersion,
+        nowMs,
+        nowMs,
+      ],
+    });
+  }
+
+  if (parsed.segments.length > 0) {
+    for (const seg of parsed.segments) {
+      statements.push(
+        commitGuard
+          ? {
+              sql: `INSERT INTO video_transcript_segments (
+                      transcriptId, videoId, cueIndex, startMs, endMs, text
+                    )
+                    SELECT id, ?, ?, ?, ?, ?
+                    FROM video_transcripts
+                    WHERE videoId = ?
+                      AND id = ?
+                      AND version = ?
+                      AND sourceType = ?
+                      AND language = ?
+                      AND contentHash = ?
+                      AND allowExternalAi = ?
+                      AND updatedAt = ?`,
+              params: [
+                video.id,
+                seg.cueIndex,
+                seg.startMs,
+                seg.endMs,
+                seg.text,
+                video.id,
+                ...guardParams(commitGuard),
+              ],
+            }
+          : {
+              sql: `INSERT INTO video_transcript_segments (
+                      transcriptId, videoId, cueIndex, startMs, endMs, text
+                    )
+                    SELECT id, ?, ?, ?, ?, ?
+                    FROM video_transcripts
+                    WHERE videoId = ?`,
+              params: [video.id, seg.cueIndex, seg.startMs, seg.endMs, seg.text, video.id],
+            }
+      );
+    }
+  }
+
+  statements.push(buildClearSegmentFtsStatement(video.id, commitGuard));
+  if (parsed.segments.length > 0) {
+    statements.push(
+      commitGuard
+        ? {
+            sql: `INSERT INTO video_transcript_segment_fts (videoId, segmentId, startMs, text)
+                  SELECT videoId, id, startMs, text
+                  FROM video_transcript_segments
+                  WHERE videoId = ?
+                    AND ${TRANSCRIPT_COMMIT_EXISTS_SQL}
+                  ORDER BY cueIndex ASC`,
+            params: [video.id, ...guardParams(commitGuard)],
+          }
+        : {
+            sql: `INSERT INTO video_transcript_segment_fts (videoId, segmentId, startMs, text)
+                  SELECT videoId, id, startMs, text
+                  FROM video_transcript_segments
+                  WHERE videoId = ?
+                  ORDER BY cueIndex ASC`,
+            params: [video.id],
+          }
+    );
+  }
+  statements.push(...buildSyncTranscriptFtsStatements(video.id, parsed.fullText, commitGuard));
+
+  if (existing) {
+    statements.push(
+      buildCancelActiveAiJobsStatement(
+        video.id,
+        "TRANSCRIPT_CHANGED",
+        "Transcript was replaced before AI generation completed.",
+        nowMs,
+        commitGuard
+      )
+    );
+  }
+
+  try {
+    const batchResults = await raw.batch(statements);
+    if (existing && batchResults[0]?.changes !== 1) {
+      throw new TranscriptDbError(
+        "CONFLICT",
+        "Transcript was updated concurrently. Refresh and try again."
+      );
+    }
+  } catch (error) {
+    if (error instanceof TranscriptDbError) throw error;
+    if (isSqliteUniqueError(error)) {
+      throw new TranscriptDbError(
+        "CONFLICT",
+        "Transcript was updated concurrently. Refresh and try again."
+      );
+    }
+    throw error;
+  }
+
+  const [savedRow] = await db
+    .select()
+    .from(videoTranscripts)
+    .where(eq(videoTranscripts.videoId, video.id))
+    .limit(1);
+
+  if (!savedRow) {
+    throw new Error("Failed to persist transcript record.");
+  }
+
+  return {
+    unchanged: false,
+    transcript: formatTranscriptView(video.publicId, savedRow, true),
+  };
 }
 
 export async function updateTranscriptExternalAiConsent(
@@ -426,120 +605,126 @@ export async function updateTranscriptExternalAiConsent(
   publicId: string,
   allowExternalAi: boolean
 ): Promise<TranscriptDetailsView> {
-  const db = await getDb();
+  const { drizzle: db, raw } = await resolveDbHandle();
 
-  return db.transaction((tx) => {
-    const video = tx
-      .select()
-      .from(videos)
-      .where(eq(videos.publicId, publicId))
-      .limit(1)
-      .all()[0];
+  const [video] = await db
+    .select()
+    .from(videos)
+    .where(eq(videos.publicId, publicId))
+    .limit(1);
 
-    if (!video) {
-      throw new TranscriptDbError("NOT_FOUND", "Video not found.");
-    }
-    if (video.userId !== actor.id) {
-      throw new TranscriptDbError("FORBIDDEN", "Only the video owner can update AI consent settings.");
-    }
-    if (video.status === "blocked") {
-      throw new TranscriptDbError(
-        "FORBIDDEN",
-        "This video is blocked by moderation and cannot be modified."
-      );
-    }
+  if (!video) {
+    throw new TranscriptDbError("NOT_FOUND", "Video not found.");
+  }
+  if (video.userId !== actor.id) {
+    throw new TranscriptDbError("FORBIDDEN", "Only the video owner can update AI consent settings.");
+  }
+  if (video.status === "blocked") {
+    throw new TranscriptDbError(
+      "FORBIDDEN",
+      "This video is blocked by moderation and cannot be modified."
+    );
+  }
 
-    const existing = tx
-      .select()
-      .from(videoTranscripts)
-      .where(eq(videoTranscripts.videoId, video.id))
-      .limit(1)
-      .all()[0];
+  const [existing] = await db
+    .select()
+    .from(videoTranscripts)
+    .where(eq(videoTranscripts.videoId, video.id))
+    .limit(1);
 
-    if (!existing) {
-      throw new TranscriptDbError("NOT_FOUND", "Transcript not found for this video.");
-    }
+  if (!existing) {
+    throw new TranscriptDbError("NOT_FOUND", "Transcript not found for this video.");
+  }
 
-    const now = new Date();
-    const [updated] = tx
-      .update(videoTranscripts)
-      .set(
-        allowExternalAi
-          ? {
-              allowExternalAi: true,
-              externalAiConsentAt: existing.allowExternalAi ? (existing.externalAiConsentAt ?? now) : now,
-              externalAiConsentPurpose: AI_CONSENT_PURPOSE,
-              externalAiDisclosureVersion: AI_DISCLOSURE_VERSION,
-              updatedAt: now,
-            }
-          : {
-              allowExternalAi: false,
-              externalAiConsentAt: null,
-              externalAiConsentPurpose: null,
-              externalAiDisclosureVersion: null,
-              updatedAt: now,
-            }
-      )
-      .where(eq(videoTranscripts.id, existing.id))
-      .returning()
-      .all();
+  const now = new Date();
+  const nowMs = now.getTime();
+  const consentAtMs = allowExternalAi
+    ? existing.allowExternalAi
+      ? (existing.externalAiConsentAt?.getTime() ?? nowMs)
+      : nowMs
+    : null;
 
-    if (!allowExternalAi) {
-      cancelActiveAiJobsInTx(
-        tx,
+  const statements: SqlStatement[] = [
+    {
+      sql: `UPDATE video_transcripts
+            SET allowExternalAi = ?,
+                externalAiConsentAt = ?,
+                externalAiConsentPurpose = ?,
+                externalAiDisclosureVersion = ?,
+                updatedAt = ?
+            WHERE id = ?`,
+      params: [
+        allowExternalAi ? 1 : 0,
+        consentAtMs,
+        allowExternalAi ? AI_CONSENT_PURPOSE : null,
+        allowExternalAi ? AI_DISCLOSURE_VERSION : null,
+        nowMs,
+        existing.id,
+      ],
+    },
+  ];
+
+  if (!allowExternalAi) {
+    statements.push(
+      buildCancelActiveAiJobsStatement(
         video.id,
         "CONSENT_REVOKED",
         "External AI consent was revoked.",
-        now
-      );
-    }
+        nowMs
+      )
+    );
+  }
 
-    return formatTranscriptView(video.publicId, updated ?? existing, true);
-  });
+  await raw.batch(statements);
+
+  const [updated] = await db
+    .select()
+    .from(videoTranscripts)
+    .where(eq(videoTranscripts.id, existing.id))
+    .limit(1);
+
+  return formatTranscriptView(video.publicId, updated ?? existing, true);
 }
 
 export async function deleteVideoTranscript(
   actor: User,
   publicId: string
 ): Promise<{ deleted: true; publicId: string }> {
-  const db = await getDb();
+  const { drizzle: db, raw } = await resolveDbHandle();
 
-  return db.transaction((tx) => {
-    const video = tx
-      .select()
-      .from(videos)
-      .where(eq(videos.publicId, publicId))
-      .limit(1)
-      .all()[0];
+  const [video] = await db
+    .select()
+    .from(videos)
+    .where(eq(videos.publicId, publicId))
+    .limit(1);
 
-    if (!video) {
-      throw new TranscriptDbError("NOT_FOUND", "Video not found.");
-    }
-    if (video.userId !== actor.id && actor.role !== "admin") {
-      throw new TranscriptDbError("FORBIDDEN", "You do not have permission to delete this transcript.");
-    }
-    if (video.status === "blocked") {
-      throw new TranscriptDbError(
-        "FORBIDDEN",
-        "This video is blocked by moderation and cannot be modified."
-      );
-    }
+  if (!video) {
+    throw new TranscriptDbError("NOT_FOUND", "Video not found.");
+  }
+  if (video.userId !== actor.id && actor.role !== "admin") {
+    throw new TranscriptDbError("FORBIDDEN", "You do not have permission to delete this transcript.");
+  }
+  if (video.status === "blocked") {
+    throw new TranscriptDbError(
+      "FORBIDDEN",
+      "This video is blocked by moderation and cannot be modified."
+    );
+  }
 
-    const deleted = tx
-      .delete(videoTranscripts)
-      .where(eq(videoTranscripts.videoId, video.id))
-      .returning({ id: videoTranscripts.id })
-      .all();
+  const batchResults = await raw.batch([
+    {
+      sql: "DELETE FROM video_transcripts WHERE videoId = ?",
+      params: [video.id],
+    },
+    ...buildSyncTranscriptFtsStatements(video.id, null),
+    buildClearSegmentFtsStatement(video.id),
+  ]);
 
-    if (deleted.length === 0) {
-      throw new TranscriptDbError("NOT_FOUND", "Transcript not found.");
-    }
+  if ((batchResults[0]?.changes ?? 0) === 0) {
+    throw new TranscriptDbError("NOT_FOUND", "Transcript not found.");
+  }
 
-    syncTranscriptFtsInTx(tx, video.id, null);
-    clearSegmentFtsInTx(tx, video.id);
-
-    return { deleted: true, publicId: video.publicId };
-  });
+  return { deleted: true, publicId: video.publicId };
 }
 
 export async function getAuthorizedCaptionsPayload(
@@ -552,7 +737,7 @@ export async function getAuthorizedCaptionsPayload(
   visibility: Video["visibility"];
   status: Video["status"];
 } | null> {
-  const db = await getDb();
+  const { drizzle: db } = await resolveDbHandle();
   const [video] = await db
     .select()
     .from(videos)
@@ -597,7 +782,7 @@ export async function assertExternalAiTranscriptConsent(
   transcriptVersion: number;
   contentHash: string;
 }> {
-  const db = await getDb();
+  const { drizzle: db } = await resolveDbHandle();
   const [row] = await db
     .select({
       videoId: videos.id,

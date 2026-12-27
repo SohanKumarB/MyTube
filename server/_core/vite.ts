@@ -1,12 +1,33 @@
-import express, { type Express } from "express";
-import fs from "fs";
-import { type Server } from "http";
+import type { Express } from "express";
+import fs from "node:fs";
+import type { Server } from "node:http";
 import { nanoid } from "nanoid";
-import path from "path";
-import { createServer as createViteServer } from "vite";
-import viteConfig from "../../vite.config";
+import path from "node:path";
+
+export { serveStatic } from "./staticServe";
 
 export async function setupVite(app: Express, server: Server) {
+  const { createServer: createViteServer, loadConfigFromFile } = await import("vite");
+  const configPath = path.resolve(import.meta.dirname, "../..", "vite.config.ts");
+
+  // Load the Node Vite config without statically bundling vite.config.ts or its
+  // dev-only plugins into the production server artifact.
+  const previousBuildTarget = process.env.MYTUBE_BUILD_TARGET;
+  process.env.MYTUBE_BUILD_TARGET = "node";
+  let loadedConfig: Awaited<ReturnType<typeof loadConfigFromFile>> | null = null;
+  try {
+    loadedConfig = await loadConfigFromFile(
+      { command: "serve", mode: process.env.NODE_ENV || "development" },
+      configPath
+    );
+  } finally {
+    if (previousBuildTarget === undefined) {
+      delete process.env.MYTUBE_BUILD_TARGET;
+    } else {
+      process.env.MYTUBE_BUILD_TARGET = previousBuildTarget;
+    }
+  }
+
   const serverOptions = {
     middlewareMode: true,
     hmr: { server },
@@ -14,7 +35,7 @@ export async function setupVite(app: Express, server: Server) {
   };
 
   const vite = await createViteServer({
-    ...viteConfig,
+    ...(loadedConfig?.config ?? {}),
     configFile: false,
     server: serverOptions,
     appType: "custom",
@@ -44,29 +65,5 @@ export async function setupVite(app: Express, server: Server) {
       vite.ssrFixStacktrace(e as Error);
       next(e);
     }
-  });
-}
-
-export function serveStatic(app: Express) {
-  const distPath =
-    process.env.NODE_ENV === "development"
-      ? path.resolve(import.meta.dirname, "../..", "dist", "public")
-      : path.resolve(import.meta.dirname, "public");
-  if (!fs.existsSync(distPath)) {
-    console.error(
-      `Could not find the build directory: ${distPath}, make sure to build the client first`
-    );
-  }
-
-  app.use(express.static(distPath));
-
-  // the app's not-found page keeps a real 404 status for crawlers
-  app.get("/404", (_req, res) => {
-    res.status(404).sendFile(path.resolve(distPath, "index.html"));
-  });
-
-  // fall through to index.html if the file doesn't exist
-  app.use("*", (_req, res) => {
-    res.sendFile(path.resolve(distPath, "index.html"));
   });
 }

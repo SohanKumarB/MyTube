@@ -1,7 +1,7 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import * as analyticsDb from "../analyticsDb";
-import { checkRateLimit, getClientKey } from "../_core/rateLimit";
+import { checkRateLimitDistributed, getClientKey } from "../_core/rateLimit";
 import { protectedProcedure, publicProcedure, router } from "../_core/trpc";
 import { recordPlaybackHeartbeat, startPlaybackSession } from "../playbackTelemetry";
 import { SocialError } from "../socialDb";
@@ -18,8 +18,8 @@ export const analyticsRouter = router({
   startPlaybackSession: publicProcedure
     .input(z.object({ publicId: z.string().trim().min(1).max(32) }))
     .mutation(async ({ input, ctx }) => {
-      const clientKey = getClientKey(ctx.req);
-      const rate = checkRateLimit(clientKey, {
+      const clientKey = ctx.platform?.clientIp ?? getClientKey(ctx.req);
+      const rate = await checkRateLimitDistributed(clientKey, {
         keyPrefix: "playback-session-start",
         maxRequests: 60,
         windowMs: 60_000,
@@ -48,8 +48,8 @@ export const analyticsRouter = router({
       })
     )
     .mutation(async ({ input, ctx }) => {
-      const clientKey = getClientKey(ctx.req);
-      const rate = checkRateLimit(clientKey, {
+      const clientKey = ctx.platform?.clientIp ?? getClientKey(ctx.req);
+      const rate = await checkRateLimitDistributed(clientKey, {
         keyPrefix: "playback-heartbeat",
         maxRequests: 120,
         windowMs: 60_000,
@@ -116,7 +116,7 @@ export const analyticsRouter = router({
       })
     )
     .query(async ({ input, ctx }) => {
-      const rate = checkRateLimit(`user:${ctx.user.id}`, {
+      const rate = await checkRateLimitDistributed(`user:${ctx.user.id}`, {
         keyPrefix: "analytics-compare",
         maxRequests: 60,
         windowMs: 60_000,

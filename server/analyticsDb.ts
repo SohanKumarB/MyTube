@@ -6,11 +6,26 @@ import {
   videoLikes,
   videos,
 } from "../drizzle/schema";
-import { getDb, toUtcDayKey } from "./db";
+import { resolveDbHandle } from "./dbAdapter";
+import { toUtcDayKey } from "./dbCore";
 import { SocialError } from "./socialDb";
+
+async function getDb() {
+  return (await resolveDbHandle()).drizzle;
+}
 
 export const MAX_ALL_TIME_DAYS = 730;
 export const MAX_COMPARE_VIDEOS = 5;
+const D1_SAFE_IN_CHUNK_SIZE = 80;
+
+function chunkArray<T>(items: readonly T[], size: number = D1_SAFE_IN_CHUNK_SIZE): T[][] {
+  if (items.length === 0) return [];
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size));
+  }
+  return chunks;
+}
 
 export type AnalyticsRange = "7d" | "30d" | "90d" | "all";
 export type AnalyticsGranularity = "day" | "week";
@@ -312,29 +327,36 @@ export async function getCreatorOverview(
   let trackingStartDayKey: string | null = null;
 
   if (videoIds.length > 0) {
-    const [likeTotalRow] = await db
-      .select({ count: sql<number>`COUNT(*)`.mapWith(Number) })
-      .from(videoLikes)
-      .where(and(inArray(videoLikes.videoId, videoIds), eq(videoLikes.value, 1)));
-    lifetimeLikes = likeTotalRow?.count ?? 0;
+    for (const idChunk of chunkArray(videoIds)) {
+      const [likeTotalRow] = await db
+        .select({ count: sql<number>`COUNT(*)`.mapWith(Number) })
+        .from(videoLikes)
+        .where(and(inArray(videoLikes.videoId, idChunk), eq(videoLikes.value, 1)));
+      lifetimeLikes += likeTotalRow?.count ?? 0;
 
-    const [commentTotalRow] = await db
-      .select({ count: sql<number>`COUNT(*)`.mapWith(Number) })
-      .from(comments)
-      .where(inArray(comments.videoId, videoIds));
-    lifetimeComments = commentTotalRow?.count ?? 0;
+      const [commentTotalRow] = await db
+        .select({ count: sql<number>`COUNT(*)`.mapWith(Number) })
+        .from(comments)
+        .where(inArray(comments.videoId, idChunk));
+      lifetimeComments += commentTotalRow?.count ?? 0;
 
-    const [metricTotalRow] = await db
-      .select({
-        viewsSum: sql<number>`COALESCE(SUM(${videoDailyMetrics.viewsCount}), 0)`.mapWith(Number),
-        watchSum: sql<number>`COALESCE(SUM(${videoDailyMetrics.watchSeconds}), 0)`.mapWith(Number),
-        minDay: sql<string | null>`MIN(${videoDailyMetrics.dayKey})`,
-      })
-      .from(videoDailyMetrics)
-      .where(inArray(videoDailyMetrics.videoId, videoIds));
-    lifetimeTrackedViews = metricTotalRow?.viewsSum ?? 0;
-    lifetimeTrackedWatchSeconds = metricTotalRow?.watchSum ?? 0;
-    trackingStartDayKey = metricTotalRow?.minDay ?? null;
+      const [metricTotalRow] = await db
+        .select({
+          viewsSum: sql<number>`COALESCE(SUM(${videoDailyMetrics.viewsCount}), 0)`.mapWith(Number),
+          watchSum: sql<number>`COALESCE(SUM(${videoDailyMetrics.watchSeconds}), 0)`.mapWith(Number),
+          minDay: sql<string | null>`MIN(${videoDailyMetrics.dayKey})`,
+        })
+        .from(videoDailyMetrics)
+        .where(inArray(videoDailyMetrics.videoId, idChunk));
+      lifetimeTrackedViews += metricTotalRow?.viewsSum ?? 0;
+      lifetimeTrackedWatchSeconds += metricTotalRow?.watchSum ?? 0;
+      if (
+        metricTotalRow?.minDay &&
+        (!trackingStartDayKey || metricTotalRow.minDay < trackingStartDayKey)
+      ) {
+        trackingStartDayKey = metricTotalRow.minDay;
+      }
+    }
   }
 
   let startDayKey = endDayKey;
@@ -402,68 +424,70 @@ export async function getCreatorOverview(
   let rangeNewSubscribers = 0;
 
   if (videoIds.length > 0) {
-    const metricRows = await db
-      .select({
-        dayKey: videoDailyMetrics.dayKey,
-        viewsCount: sql<number>`SUM(${videoDailyMetrics.viewsCount})`.mapWith(Number),
-        watchSeconds: sql<number>`SUM(${videoDailyMetrics.watchSeconds})`.mapWith(Number),
-      })
-      .from(videoDailyMetrics)
-      .where(
-        and(
-          inArray(videoDailyMetrics.videoId, videoIds),
-          gte(videoDailyMetrics.dayKey, startDayKey),
-          lte(videoDailyMetrics.dayKey, endDayKey)
+    for (const idChunk of chunkArray(videoIds)) {
+      const metricRows = await db
+        .select({
+          dayKey: videoDailyMetrics.dayKey,
+          viewsCount: sql<number>`SUM(${videoDailyMetrics.viewsCount})`.mapWith(Number),
+          watchSeconds: sql<number>`SUM(${videoDailyMetrics.watchSeconds})`.mapWith(Number),
+        })
+        .from(videoDailyMetrics)
+        .where(
+          and(
+            inArray(videoDailyMetrics.videoId, idChunk),
+            gte(videoDailyMetrics.dayKey, startDayKey),
+            lte(videoDailyMetrics.dayKey, endDayKey)
+          )
         )
-      )
-      .groupBy(videoDailyMetrics.dayKey);
+        .groupBy(videoDailyMetrics.dayKey);
 
-    for (const row of metricRows) {
-      rangeViews += row.viewsCount;
-      rangeWatchSeconds += row.watchSeconds;
-      const point = bucketMap.get(resolveBucketKey(row.dayKey));
-      if (point) {
-        point.views += row.viewsCount;
-        point.watchSeconds += row.watchSeconds;
+      for (const row of metricRows) {
+        rangeViews += row.viewsCount;
+        rangeWatchSeconds += row.watchSeconds;
+        const point = bucketMap.get(resolveBucketKey(row.dayKey));
+        if (point) {
+          point.views += row.viewsCount;
+          point.watchSeconds += row.watchSeconds;
+        }
       }
-    }
 
-    const likeRows = await db
-      .select({ createdAt: videoLikes.createdAt })
-      .from(videoLikes)
-      .where(
-        and(
-          inArray(videoLikes.videoId, videoIds),
-          eq(videoLikes.value, 1),
-          gte(videoLikes.createdAt, rangeStartDate),
-          lt(videoLikes.createdAt, rangeEndExclusiveDate)
-        )
-      );
+      const likeRows = await db
+        .select({ createdAt: videoLikes.createdAt })
+        .from(videoLikes)
+        .where(
+          and(
+            inArray(videoLikes.videoId, idChunk),
+            eq(videoLikes.value, 1),
+            gte(videoLikes.createdAt, rangeStartDate),
+            lt(videoLikes.createdAt, rangeEndExclusiveDate)
+          )
+        );
 
-    for (const row of likeRows) {
-      rangeLikes += 1;
-      const point = bucketMap.get(resolveBucketKey(toUtcDayKey(row.createdAt)));
-      if (point) {
-        point.likes += 1;
+      for (const row of likeRows) {
+        rangeLikes += 1;
+        const point = bucketMap.get(resolveBucketKey(toUtcDayKey(row.createdAt)));
+        if (point) {
+          point.likes += 1;
+        }
       }
-    }
 
-    const commentRows = await db
-      .select({ createdAt: comments.createdAt })
-      .from(comments)
-      .where(
-        and(
-          inArray(comments.videoId, videoIds),
-          gte(comments.createdAt, rangeStartDate),
-          lt(comments.createdAt, rangeEndExclusiveDate)
-        )
-      );
+      const commentRows = await db
+        .select({ createdAt: comments.createdAt })
+        .from(comments)
+        .where(
+          and(
+            inArray(comments.videoId, idChunk),
+            gte(comments.createdAt, rangeStartDate),
+            lt(comments.createdAt, rangeEndExclusiveDate)
+          )
+        );
 
-    for (const row of commentRows) {
-      rangeComments += 1;
-      const point = bucketMap.get(resolveBucketKey(toUtcDayKey(row.createdAt)));
-      if (point) {
-        point.comments += 1;
+      for (const row of commentRows) {
+        rangeComments += 1;
+        const point = bucketMap.get(resolveBucketKey(toUtcDayKey(row.createdAt)));
+        if (point) {
+          point.comments += 1;
+        }
       }
     }
   }
